@@ -41,6 +41,7 @@ MainWindow::MainWindow(QWidget *parent)
 MainWindow::~MainWindow()
 {
     stopCamera();
+    
 }
 
 void MainWindow::buildInterface()
