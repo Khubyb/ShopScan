@@ -10,6 +10,10 @@ Root: C:\Users\Khubaib\Desktop\ShopScan
 ShopScan/
 ├── .git/  [skipped]
 ├── build/  [skipped]
+<<<<<<< HEAD
+=======
+├── ScanShop/
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 ├── src/
 │   ├── BarcodeGenerator.cpp
 │   ├── BarcodeGenerator.h
@@ -17,8 +21,11 @@ ShopScan/
 │   ├── BarcodeReader.h
 │   ├── CameraController.cpp
 │   ├── CameraController.h
+<<<<<<< HEAD
 │   ├── ImagePreview.cpp
 │   ├── ImagePreview.h
+=======
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 │   ├── main.cpp
 │   ├── MainWindow.cpp
 │   └── MainWindow.h
@@ -27,7 +34,11 @@ ShopScan/
 ├── PROJECT_PROMPT.md
 └── README.md
 
+<<<<<<< HEAD
 Total files: 15
+=======
+Total files: 13
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 
 ================================================================================
 FILE CONTENTS
@@ -460,7 +471,10 @@ class QVideoSink;
 class CameraController : public QObject
 {
     Q_OBJECT
+<<<<<<< HEAD
     
+=======
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 
 public:
     explicit CameraController(QObject *parent = nullptr);
@@ -485,6 +499,7 @@ private:
 
 
 --------------------------------------------------------------------------------
+<<<<<<< HEAD
 FILE: /src/ImagePreview.cpp
 --------------------------------------------------------------------------------
 #include "ImagePreview.h"
@@ -587,6 +602,8 @@ private:
 
 
 --------------------------------------------------------------------------------
+=======
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 FILE: /src/main.cpp
 --------------------------------------------------------------------------------
 #include "MainWindow.h"
@@ -619,10 +636,15 @@ FILE: /src/MainWindow.cpp
 #include "BarcodeGenerator.h"
 #include "BarcodeReader.h"
 #include "CameraController.h"
+<<<<<<< HEAD
 #include "ImagePreview.h"
 
 #include <QFileDialog>
 #include <QEvent>
+=======
+
+#include <QFileDialog>
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -630,13 +652,20 @@ FILE: /src/MainWindow.cpp
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
+<<<<<<< HEAD
 #include <QStackedWidget>
 #include <QVBoxLayout>
 #include <QWidget>
+=======
+#include <QVBoxLayout>
+#include <QWidget>
+#include <QPixmap>
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QSizePolicy>
 
+<<<<<<< HEAD
 
 // ─────────────────────────────────────────────────────────────
 //  Helper: styled sidebar nav button
@@ -712,6 +741,13 @@ MainWindow::MainWindow(QWidget *parent)
 
     buildInterface();
     applyTheme();
+=======
+MainWindow::MainWindow(QWidget *parent)
+    : QMainWindow(parent)
+{
+    buildInterface();
+    applyStyle();
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 
     m_cameraController = new CameraController(this);
 
@@ -731,6 +767,7 @@ MainWindow::~MainWindow()
     stopCamera();
 }
 
+<<<<<<< HEAD
 // ─────────────────────────────────────────────────────────────
 //  Build the whole interface
 // ─────────────────────────────────────────────────────────────
@@ -847,11 +884,59 @@ void MainWindow::buildInterface()
     QHBoxLayout *inputRow = new QHBoxLayout;
     m_numberInput = new QLineEdit;
     m_numberInput->setPlaceholderText("e.g.  1 2 3 4 5 6");
+=======
+void MainWindow::buildInterface()
+{
+    setWindowTitle("ScanShop | Barcode Studio");
+    resize(1120, 780);
+    setMinimumSize(900, 650);
+
+    QWidget *central = new QWidget(this);
+    QVBoxLayout *root = new QVBoxLayout(central);
+    root->setContentsMargins(28, 22, 28, 22);
+    root->setSpacing(16);
+
+    QLabel *brand = new QLabel("SCANSHOP");
+    brand->setObjectName("brand");
+    QLabel *subtitle = new QLabel("BARCODE GENERATOR  •  BARCODE READER");
+    subtitle->setObjectName("subtitle");
+
+    root->addWidget(brand);
+    root->addWidget(subtitle);
+
+    m_statusLabel = new QLabel("Ready. Generate or scan a six-digit barcode.");
+    m_statusLabel->setObjectName("status");
+    root->addWidget(m_statusLabel);
+
+    QHBoxLayout *sections = new QHBoxLayout;
+    sections->setSpacing(16);
+
+    // LEFT PANEL: BARCODE GENERATOR
+    QFrame *generatorPanel = new QFrame;
+    generatorPanel->setObjectName("panel");
+    QVBoxLayout *generatorLayout = new QVBoxLayout(generatorPanel);
+    generatorLayout->setContentsMargins(20, 20, 20, 20);
+    generatorLayout->setSpacing(12);
+
+    QLabel *generatorTitle = new QLabel("01  Generate Barcode");
+    generatorTitle->setObjectName("sectionTitle");
+    generatorLayout->addWidget(generatorTitle);
+
+    QLabel *generatorHint = new QLabel(
+        "Enter a six-digit number. The first digit must be 1–9.");
+    generatorHint->setObjectName("hint");
+    generatorHint->setWordWrap(true);
+    generatorLayout->addWidget(generatorHint);
+
+    m_numberInput = new QLineEdit;
+    m_numberInput->setPlaceholderText("e.g. 123456");
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
     m_numberInput->setMaxLength(6);
     m_numberInput->setObjectName("numberInput");
     m_numberInput->setValidator(
         new QRegularExpressionValidator(QRegularExpression("[0-9]{0,6}"),
                                         m_numberInput));
+<<<<<<< HEAD
 
     QPushButton *generateButton = new QPushButton("Generate");
     generateButton->setObjectName("primaryButton");
@@ -1004,6 +1089,194 @@ void MainWindow::toggleTheme()
 // ─────────────────────────────────────────────────────────────
 //  GENERATE PAGE ACTIONS
 // ─────────────────────────────────────────────────────────────
+=======
+    generatorLayout->addWidget(m_numberInput);
+
+    QPushButton *generateButton = new QPushButton("Generate Barcode");
+    generateButton->setObjectName("primaryButton");
+    generatorLayout->addWidget(generateButton);
+    connect(generateButton, &QPushButton::clicked,
+            this, &MainWindow::generateBarcode);
+
+    m_barcodePreview = new QLabel("Your barcode will appear here");
+    m_barcodePreview->setObjectName("preview");
+    m_barcodePreview->setAlignment(Qt::AlignCenter);
+    m_barcodePreview->setMinimumHeight(210);
+    m_barcodePreview->setWordWrap(true);
+    generatorLayout->addWidget(m_barcodePreview, 1);
+
+    m_generatedResult = new QLabel("Generated number: —");
+    m_generatedResult->setObjectName("result");
+    generatorLayout->addWidget(m_generatedResult);
+
+    m_saveButton = new QPushButton("Save Barcode as PNG");
+    m_saveButton->setObjectName("secondaryButton");
+    m_saveButton->setEnabled(false);
+    generatorLayout->addWidget(m_saveButton);
+    connect(m_saveButton, &QPushButton::clicked,
+            this, &MainWindow::saveBarcodeImage);
+
+    // RIGHT PANEL: BARCODE READER
+    QFrame *readerPanel = new QFrame;
+    readerPanel->setObjectName("panel");
+    QVBoxLayout *readerLayout = new QVBoxLayout(readerPanel);
+    readerLayout->setContentsMargins(20, 20, 20, 20);
+    readerLayout->setSpacing(12);
+
+    QLabel *readerTitle = new QLabel("02  Read Barcode");
+    readerTitle->setObjectName("sectionTitle");
+    readerLayout->addWidget(readerTitle);
+
+    QLabel *readerHint = new QLabel(
+        "Upload a barcode image or use your laptop camera.");
+    readerHint->setObjectName("hint");
+    readerHint->setWordWrap(true);
+    readerLayout->addWidget(readerHint);
+
+    QPushButton *uploadButton = new QPushButton("Upload Barcode Image");
+    uploadButton->setObjectName("primaryButton");
+    readerLayout->addWidget(uploadButton);
+    connect(uploadButton, &QPushButton::clicked,
+            this, &MainWindow::uploadBarcodeImage);
+
+    m_uploadedPreview = new QLabel("Uploaded image preview");
+    m_uploadedPreview->setObjectName("preview");
+    m_uploadedPreview->setAlignment(Qt::AlignCenter);
+    m_uploadedPreview->setMinimumHeight(125);
+    readerLayout->addWidget(m_uploadedPreview);
+
+    QHBoxLayout *cameraButtons = new QHBoxLayout;
+    QPushButton *startCameraButton = new QPushButton("Start Camera");
+    startCameraButton->setObjectName("secondaryButton");
+    m_stopCameraButton = new QPushButton("Stop Camera");
+    m_stopCameraButton->setObjectName("secondaryButton");
+    m_stopCameraButton->setEnabled(false);
+    cameraButtons->addWidget(startCameraButton);
+    cameraButtons->addWidget(m_stopCameraButton);
+    readerLayout->addLayout(cameraButtons);
+
+    connect(startCameraButton, &QPushButton::clicked,
+            this, &MainWindow::startCamera);
+    connect(m_stopCameraButton, &QPushButton::clicked,
+            this, &MainWindow::stopCamera);
+
+    m_cameraPreview = new QLabel("Camera preview");
+    m_cameraPreview->setObjectName("preview");
+    m_cameraPreview->setAlignment(Qt::AlignCenter);
+    m_cameraPreview->setMinimumHeight(145);
+    readerLayout->addWidget(m_cameraPreview, 1);
+
+    m_readerResult = new QLabel("Detected number: —");
+    m_readerResult->setObjectName("result");
+    readerLayout->addWidget(m_readerResult);
+
+    sections->addWidget(generatorPanel, 1);
+    sections->addWidget(readerPanel, 1);
+    root->addLayout(sections, 1);
+
+    QLabel *footer = new QLabel(
+        "SCanshop  •  Increment 1  •  Code 39 barcode implementation using Qt and C++");
+    footer->setObjectName("footer");
+    footer->setAlignment(Qt::AlignCenter);
+    root->addWidget(footer);
+
+    setCentralWidget(central);
+}
+
+void MainWindow::applyStyle()
+{
+    setStyleSheet(R"(
+        QMainWindow, QWidget {
+            background: #f3f6fb;
+            color: #172033;
+            font-family: "Segoe UI";
+        }
+        QLabel#brand {
+            color: #173b72;
+            font-size: 28px;
+            font-weight: 800;
+            letter-spacing: 3px;
+        }
+        QLabel#subtitle {
+            color: #71809a;
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 2px;
+        }
+        QLabel#status {
+            background: #e7effb;
+            color: #244d83;
+            border: 1px solid #d5e2f5;
+            border-radius: 8px;
+            padding: 10px;
+        }
+        QFrame#panel {
+            background: white;
+            border: 1px solid #e2e8f0;
+            border-radius: 14px;
+        }
+        QLabel#sectionTitle {
+            color: #173b72;
+            font-size: 17px;
+            font-weight: 700;
+        }
+        QLabel#hint, QLabel#footer {
+            color: #758198;
+            font-size: 11px;
+        }
+        QLineEdit#numberInput {
+            background: #f8faff;
+            border: 1px solid #cbd7e8;
+            border-radius: 8px;
+            padding: 12px;
+            font-size: 18px;
+            letter-spacing: 3px;
+        }
+        QLineEdit#numberInput:focus {
+            border: 2px solid #3478d4;
+        }
+        QLabel#preview {
+            background: #f8faff;
+            border: 1px dashed #cbd7e8;
+            border-radius: 9px;
+            color: #8491a6;
+            padding: 8px;
+        }
+        QLabel#result {
+            color: #173b72;
+            background: #edf4ff;
+            border-radius: 7px;
+            padding: 10px;
+            font-weight: 700;
+        }
+        QPushButton {
+            border: 0;
+            border-radius: 8px;
+            padding: 11px;
+            font-weight: 700;
+        }
+        QPushButton#primaryButton {
+            background: #2463b5;
+            color: white;
+        }
+        QPushButton#primaryButton:hover {
+            background: #194f96;
+        }
+        QPushButton#secondaryButton {
+            background: #e9f0fa;
+            color: #244d83;
+        }
+        QPushButton#secondaryButton:hover {
+            background: #dce8f8;
+        }
+        QPushButton:disabled {
+            background: #e5e7eb;
+            color: #9ca3af;
+        }
+    )");
+}
+
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 void MainWindow::generateBarcode()
 {
     const QString number = m_numberInput->text();
@@ -1021,13 +1294,22 @@ void MainWindow::generateBarcode()
         return;
     }
 
+<<<<<<< HEAD
     m_barcodePreview->setImage(m_generatedImage);
     m_clearGenBtn->setVisible(true);       // show ✕
+=======
+    m_barcodePreview->setPixmap(
+        QPixmap::fromImage(m_generatedImage).scaled(
+            m_barcodePreview->size(), Qt::KeepAspectRatio,
+            Qt::SmoothTransformation));
+
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
     m_generatedResult->setText("Generated number: " + number);
     m_saveButton->setEnabled(true);
     showStatus("Barcode generated successfully.", true);
 }
 
+<<<<<<< HEAD
 void MainWindow::clearGeneratedBarcode()
 {
     m_generatedImage = QImage();
@@ -1039,6 +1321,31 @@ void MainWindow::clearGeneratedBarcode()
     m_statusKind = ThemeManager::StatusKind::Info;
     m_statusLabel->setText("Enter a 6-digit number and click Generate.");
     m_statusLabel->setStyleSheet(ThemeManager::statusStyle(m_mode, m_statusKind));
+=======
+void MainWindow::uploadBarcodeImage()
+{
+    const QString filePath = QFileDialog::getOpenFileName(
+        this, "Select Barcode Image", QString(),
+        "Images (*.png *.jpg *.jpeg *.bmp)");
+
+    if (filePath.isEmpty())
+        return;
+
+    QImage image(filePath);
+    if (image.isNull()) {
+        QMessageBox::warning(this, "Image Error",
+                             "The selected image could not be opened.");
+        return;
+    }
+
+    m_uploadedPreview->setPixmap(
+        QPixmap::fromImage(image).scaled(
+            m_uploadedPreview->size(), Qt::KeepAspectRatio,
+            Qt::SmoothTransformation));
+
+    const QString number = BarcodeReader::decodeImage(image);
+    showDecodedNumber(number);
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 }
 
 void MainWindow::saveBarcodeImage()
@@ -1062,6 +1369,7 @@ void MainWindow::saveBarcodeImage()
         showStatus("Could not save the barcode image.", false);
 }
 
+<<<<<<< HEAD
 // ─────────────────────────────────────────────────────────────
 //  READ PAGE ACTIONS
 // ─────────────────────────────────────────────────────────────
@@ -1099,6 +1407,8 @@ void MainWindow::clearUploadedImage()
     m_statusLabel->setStyleSheet(ThemeManager::statusStyle(m_mode, m_statusKind));
 }
 
+=======
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 void MainWindow::startCamera()
 {
     if (!m_cameraController->hasCamera()) {
@@ -1108,7 +1418,10 @@ void MainWindow::startCamera()
 
     m_cameraController->start();
     m_stopCameraButton->setEnabled(true);
+<<<<<<< HEAD
     m_clearCamBtn->setVisible(true);       // show ✕
+=======
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
     showStatus("Camera started. Hold a barcode in front of the camera.", true);
 }
 
@@ -1121,6 +1434,7 @@ void MainWindow::stopCamera()
         m_stopCameraButton->setEnabled(false);
 }
 
+<<<<<<< HEAD
 void MainWindow::clearCameraPreview()
 {
     stopCamera();
@@ -1136,6 +1450,14 @@ void MainWindow::clearCameraPreview()
 void MainWindow::handleCameraFrame(const QImage &frame)
 {
     m_cameraPreview->setImage(frame);
+=======
+void MainWindow::handleCameraFrame(const QImage &frame)
+{
+    m_cameraPreview->setPixmap(
+        QPixmap::fromImage(frame).scaled(
+            m_cameraPreview->size(), Qt::KeepAspectRatio,
+            Qt::SmoothTransformation));
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 
     const QString number = BarcodeReader::decodeImage(frame);
     if (!number.isEmpty())
@@ -1145,12 +1467,16 @@ void MainWindow::handleCameraFrame(const QImage &frame)
 void MainWindow::showDecodedNumber(const QString &number)
 {
     if (number.isEmpty()) {
+<<<<<<< HEAD
         m_bigNumberLabel->setText("—");
+=======
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
         m_readerResult->setText("Detected number: Not found");
         showStatus("No valid six-digit Code 39 barcode detected.", false);
         return;
     }
 
+<<<<<<< HEAD
     // Show number spaced out for maximum clarity
     QString spaced;
     for (int i = 0; i < number.size(); ++i) {
@@ -1159,16 +1485,28 @@ void MainWindow::showDecodedNumber(const QString &number)
     }
 
     m_bigNumberLabel->setText(spaced);
+=======
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
     m_readerResult->setText("Detected number: " + number);
     showStatus("Barcode read successfully.", true);
 }
 
 void MainWindow::showStatus(const QString &message, bool success)
 {
+<<<<<<< HEAD
     m_statusKind = success ? ThemeManager::StatusKind::Success
                            : ThemeManager::StatusKind::Error;
     m_statusLabel->setText(message);
     m_statusLabel->setStyleSheet(ThemeManager::statusStyle(m_mode, m_statusKind));
+=======
+    m_statusLabel->setText(message);
+    m_statusLabel->setStyleSheet(
+        success
+            ? "background:#e7f6ed;color:#17653a;border:1px solid #c9ead5;"
+              "border-radius:8px;padding:10px;"
+            : "background:#fff1f0;color:#a3322b;border:1px solid #f3d0cd;"
+              "border-radius:8px;padding:10px;");
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 }
 
 
@@ -1178,17 +1516,24 @@ FILE: /src/MainWindow.h
 #ifndef MAINWINDOW_H
 #define MAINWINDOW_H
 
+<<<<<<< HEAD
 #include "ThemeManager.h"
 
+=======
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 #include <QMainWindow>
 #include <QImage>
 
 class QLabel;
 class QLineEdit;
 class QPushButton;
+<<<<<<< HEAD
 class QStackedWidget;
 class CameraController;
 class ImagePreview;
+=======
+class CameraController;
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 
 class MainWindow : public QMainWindow
 {
@@ -1200,8 +1545,12 @@ public:
 
 private:
     void buildInterface();
+<<<<<<< HEAD
     void applyTheme();
     void toggleTheme();
+=======
+    void applyStyle();
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
     void generateBarcode();
     void uploadBarcodeImage();
     void saveBarcodeImage();
@@ -1210,6 +1559,7 @@ private:
     void handleCameraFrame(const QImage &frame);
     void showDecodedNumber(const QString &number);
     void showStatus(const QString &message, bool success);
+<<<<<<< HEAD
     void switchPage(int index);
 
     // Clear helpers
@@ -1251,6 +1601,22 @@ private:
     ThemeManager::StatusKind m_statusKind = ThemeManager::StatusKind::Info;
 
     int m_currentPage = 0;
+=======
+
+    QLineEdit *m_numberInput = nullptr;
+    QLabel *m_barcodePreview = nullptr;
+    QLabel *m_uploadedPreview = nullptr;
+    QLabel *m_cameraPreview = nullptr;
+    QLabel *m_generatedResult = nullptr;
+    QLabel *m_readerResult = nullptr;
+    QLabel *m_statusLabel = nullptr;
+
+    QPushButton *m_saveButton = nullptr;
+    QPushButton *m_stopCameraButton = nullptr;
+
+    QImage m_generatedImage;
+    CameraController *m_cameraController = nullptr;
+>>>>>>> 1f115d3ce763c9830fa0143a1f93d905ba20bf3f
 };
 
 #endif // MAINWINDOW_H
