@@ -145,7 +145,7 @@ QString BarcodeReader::decodeImage(const QImage &source)
     const QImage image = source.convertToFormat(QImage::Format_RGB32);
 
     // Try several horizontal rows. This helps when a row crosses a small
-    // scratch, label edge, or camera artifact.
+    // scratch or label edge.
     const int firstY = image.height() / 4;
     const int lastY = (image.height() * 3) / 4;
     const int step = std::max(1, (lastY - firstY) / 24);
@@ -157,4 +157,8 @@ QString BarcodeReader::decodeImage(const QImage &source)
     }
 
     return QString();
+
+
+
+    
 }

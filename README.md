@@ -1,6 +1,6 @@
 # ShopScan# ScanShop — Increment 1
 
-A C++ desktop application built with Qt 6 Widgets and Qt Multimedia.
+A C++ desktop application built with Qt 6 Widgets, CMake and standard C++17.
 
 ## Increment 1 features
 
@@ -9,29 +9,29 @@ A C++ desktop application built with Qt 6 Widgets and Qt Multimedia.
 - Display the generated barcode.
 - Save the barcode as a PNG image.
 - Upload a barcode image (PNG, JPG, JPEG, BMP) and decode it.
-- Use a laptop camera to preview frames and attempt decoding.
+- Light / Dark mode toggle (the choice is remembered between runs).
+- Previews always show the whole image, scaled to fit without cropping.
 
 ## Important library restriction
 
 Barcode encoding and decoding are implemented in our own C++ source files.
-The project does **not** use ZXing, Zint, OpenCV, or another third-party barcode library.
+The project does **not** use ZXing, Zint, OpenCV, or any other third-party library. Only Qt, CMake and C++ are used.
 
 Qt modules used:
 - Qt Widgets — desktop interface
-- Qt Multimedia — laptop camera frames
 - Qt GUI/Core — image drawing and file handling
 
 ## Barcode format
 
 This increment uses **Code 39**, a standard barcode symbology. The supported payload is exactly six decimal digits, with a first digit from 1 to 9. The barcode includes Code 39 start/stop characters.
 
-The reader is intentionally focused on barcodes produced by this project. Camera reading works best when the barcode is horizontal, in focus, well lit, and fills a reasonable part of the frame.
+The reader is intentionally focused on barcodes produced by this project. Image reading works best when the barcode is horizontal, sharp, and high-contrast.
 
 ## Requirements
 
 - Windows 10/11
 - Qt 6.12 (or a compatible Qt 6 installation)
-- Qt Widgets and Qt Multimedia development modules
+- Qt Widgets development module
 - A Qt-supported MinGW 64-bit compiler kit
 - CMake 3.21 or newer
 - Ninja (recommended) or another CMake generator
@@ -68,8 +68,10 @@ ScanShop/
     ├── BarcodeGenerator.cpp
     ├── BarcodeReader.h
     ├── BarcodeReader.cpp
-    ├── CameraController.h
-    └── CameraController.cpp
+    ├── ThemeManager.h
+    ├── ThemeManager.cpp
+    ├── ImagePreview.h
+    └── ImagePreview.cpp
 ```
 
 ## Four-member work division
@@ -79,10 +81,12 @@ Owns:
 - `src/MainWindow.h`
 - `src/MainWindow.cpp`
 - `src/main.cpp`
+- `src/ThemeManager.h` / `src/ThemeManager.cpp` (light/dark colors)
+- `src/ImagePreview.h` / `src/ImagePreview.cpp` (preview box that never crops)
 
 Responsibilities:
 - Build the desktop interface.
-- Connect buttons to generator, reader, and camera classes.
+- Connect buttons to generator and reader classes.
 - Show previews, messages, and decoded numbers.
 - Keep the interface consistent and user-friendly.
 
@@ -110,16 +114,13 @@ Responsibilities:
 - Validate start/stop characters and six-digit output.
 - Test generated PNGs and supported uploaded image formats.
 
-### Member 4 — Camera and integration testing
+### Member 4 — Integration and testing
 Owns:
-- `src/CameraController.h`
-- `src/CameraController.cpp`
+- `CMakeLists.txt`
+- `README.md`
 
 Responsibilities:
-- Access the laptop camera through Qt Multimedia.
-- Send camera frames to the main window.
-- Handle camera availability and errors.
-- Test image reading and camera reading together.
+- Test image reading with generated and uploaded images.
 - Coordinate integration and maintain the shared build.
 
 ## GitHub collaboration rules
@@ -153,9 +154,9 @@ cmake-build-*/
 - [ ] The barcode can be saved as PNG.
 - [ ] The saved PNG can be uploaded and decoded.
 - [ ] A non-barcode image is rejected.
-- [ ] Camera preview starts when a camera is available.
-- [ ] Camera can be stopped.
-- [ ] A clear, horizontal generated barcode can be read through the camera.
+- [ ] The Dark mode / Light mode button switches the whole window.
+- [ ] Closing and reopening the app keeps the last chosen theme.
+- [ ] The full barcode (bars and number) stays visible when the window is resized.
 
 ## Scope boundary
 
