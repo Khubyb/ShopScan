@@ -8,7 +8,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Multimedia)
+find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets)
 
 qt_add_executable(ScanShop
     src/main.cpp
@@ -18,13 +18,14 @@ qt_add_executable(ScanShop
     src/BarcodeGenerator.cpp
     src/BarcodeReader.h
     src/BarcodeReader.cpp
-    src/CameraController.h
-    src/CameraController.cpp
+    src/ThemeManager.h
+    src/ThemeManager.cpp
+    src/ImagePreview.h
+    src/ImagePreview.cpp
 )
 
 target_link_libraries(ScanShop PRIVATE
     Qt6::Widgets
-    Qt6::Multimedia
 )
 
 if(WIN32)

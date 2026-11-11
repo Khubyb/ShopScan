@@ -1,27 +1,12 @@
-#include "BarcodeGenerator.h"
+#include "BarcodeReader.h"
 
-#include <QPainter>
-#include <QFont>
-#include <QPen>
+#include <QColor>
 
+#include <algorithm>
 #include <array>
+#include <vector>
 
-bool BarcodeGenerator::isValidNumber(const QString &number)
-{
-    if (number.length() != 6 || number.at(0) == QChar('0'))
-        return false;
-
-    for (const QChar ch : number) {
-        if (!ch.isDigit() || ch.unicode() > 127)
-            return false;
-    }
-
-    return true;
-}
-
-// Code 39 uses nine alternating bar/space elements.
-// '1' means wide and '0' means narrow. The first element is always a bar.
-QString BarcodeGenerator::patternForCharacter(QChar character)
+QString BarcodeReader::characterForPattern(const QString &pattern)
 {
     static const std::array<QString, 10> digitPatterns = {
         "000110100", // 0
@@ -36,81 +21,140 @@ QString BarcodeGenerator::patternForCharacter(QChar character)
         "001100100"  // 9
     };
 
-    if (character >= QChar('0') && character <= QChar('9'))
-        return digitPatterns.at(character.unicode() - QChar('0').unicode());
+    if (pattern == "010010100")
+        return "*";
 
-    if (character == QChar('*'))
-        return "010010100";
+    for (int i = 0; i < 10; ++i) {
+        if (pattern == digitPatterns.at(i))
+            return QString::number(i);
+    }
 
     return QString();
 }
 
-QImage BarcodeGenerator::generate(const QString &number)
+QString BarcodeReader::decodeRow(const QImage &image, int y)
 {
-    if (!isValidNumber(number))
-        return QImage();
+    if (image.isNull() || y < 0 || y >= image.height())
+        return QString();
 
-    const QString content = "*" + number + "*";
+    // Convert the row into alternating black/white run lengths.
+    // A fixed threshold is sufficient for our generated high-contrast barcodes.
+    std::vector<int> runs;
+    std::vector<bool> isBlack;
 
-    constexpr int narrow = 3;
-    constexpr int wide = narrow * 3;
-    constexpr int quietZone = 12 * narrow;
-    constexpr int barTop = 18;
-    constexpr int barHeight = 118;
-    constexpr int labelHeight = 34;
+    bool currentColor = image.pixelColor(0, y).value() < 128;
+    int runLength = 1;
 
-    int barcodeWidth = quietZone * 2;
+    for (int x = 1; x < image.width(); ++x) {
+        const bool black = image.pixelColor(x, y).value() < 128;
 
-    for (int i = 0; i < content.length(); ++i) {
-        const QString pattern = patternForCharacter(content.at(i));
-        for (const QChar bit : pattern)
-            barcodeWidth += (bit == QChar('1')) ? wide : narrow;
-
-        if (i != content.length() - 1)
-            barcodeWidth += narrow; // inter-character gap
+        if (black == currentColor) {
+            ++runLength;
+        } else {
+            runs.push_back(runLength);
+            isBlack.push_back(currentColor);
+            currentColor = black;
+            runLength = 1;
+        }
     }
 
-    QImage image(barcodeWidth, barTop + barHeight + labelHeight,
-                 QImage::Format_RGB32);
-    image.fill(Qt::white);
+    runs.push_back(runLength);
+    isBlack.push_back(currentColor);
 
-    QPainter painter(&image);
-    painter.setRenderHint(QPainter::Antialiasing, false);
+    // Find the first black run after the left quiet zone.
+    int start = -1;
+    for (int i = 0; i < static_cast<int>(runs.size()); ++i) {
+        if (isBlack[i]) {
+            start = i;
+            break;
+        }
+    }
 
-    int x = quietZone;
+    if (start < 0)
+        return QString();
 
-    for (int i = 0; i < content.length(); ++i) {
-        const QString pattern = patternForCharacter(content.at(i));
+    QString decoded;
+    bool foundStart = false;
 
-        for (int element = 0; element < pattern.length(); ++element) {
-            const int elementWidth =
-                (pattern.at(element) == QChar('1')) ? wide : narrow;
+    // Each Code 39 character has 9 elements. A narrow white gap separates
+    // neighboring characters, so the next character begins 10 runs later.
+    for (int i = start; i + 8 < static_cast<int>(runs.size()); i += 10) {
+        if (i + 8 >= static_cast<int>(runs.size()))
+            break;
 
-            if (element % 2 == 0) {
-                painter.fillRect(x, barTop, elementWidth, barHeight, Qt::black);
+        // A valid character starts with a black bar and alternates colors.
+        bool alternating = true;
+        for (int k = 0; k < 9; ++k) {
+            if (isBlack[i + k] != (k % 2 == 0)) {
+                alternating = false;
+                break;
             }
+        }
+        if (!alternating)
+            break;
 
-            x += elementWidth;
+        std::array<int, 9> indexes = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+        std::sort(indexes.begin(), indexes.end(),
+                  [&runs, i](int a, int b) {
+                      return runs[i + a] > runs[i + b];
+                  });
+
+        // Code 39 has exactly three wide elements in every character.
+        std::array<bool, 9> wide = {};
+        for (int k = 0; k < 3; ++k)
+            wide[indexes[k]] = true;
+
+        QString pattern;
+        for (int k = 0; k < 9; ++k)
+            pattern += wide[k] ? QChar('1') : QChar('0');
+
+        const QString character = characterForPattern(pattern);
+        if (character.isEmpty())
+            break;
+
+        if (!foundStart) {
+            if (character != "*")
+                break;
+            foundStart = true;
+        } else if (character == "*") {
+            if (decoded.length() == 6)
+                return decoded;
+            return QString();
+        } else {
+            if (character.length() != 1 || !character.at(0).isDigit())
+                return QString();
+
+            decoded += character;
+            if (decoded.length() > 6)
+                return QString();
         }
 
-        if (i != content.length() - 1)
-            x += narrow;
+        // The loop increment skips the inter-character white gap.
+        if (i + 9 >= static_cast<int>(runs.size()))
+            break;
     }
 
-    painter.setPen(Qt::black);
-    QFont labelFont("Arial", 13, QFont::DemiBold);
-    painter.setFont(labelFont);
-    painter.drawText(0, barTop + barHeight, barcodeWidth, labelHeight,
-                     Qt::AlignCenter, number);
-
-    painter.end();
-    return image;
+    return QString();
 }
 
-bool BarcodeGenerator::savePng(const QImage &image, const QString &filePath)
+QString BarcodeReader::decodeImage(const QImage &source)
 {
-    if (image.isNull() || filePath.trimmed().isEmpty())
-        return false;
+    if (source.isNull() || source.width() < 30 || source.height() < 10)
+        return QString();
 
-    return image.save(filePath, "PNG");
+    const QImage image = source.convertToFormat(QImage::Format_RGB32);
+
+    // Try several horizontal rows. This helps when a row crosses a small
+    // scratch or label edge.
+    const int firstY = image.height() / 4;
+    const int lastY = (image.height() * 3) / 4;
+    const int step = std::max(1, (lastY - firstY) / 24);
+
+    for (int y = firstY; y <= lastY; y += step) {
+        const QString result = decodeRow(image, y);
+        if (result.length() == 6 && result.at(0) != QChar('0'))
+            return result;
+    }
+
+    return QString();
 }
