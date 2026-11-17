@@ -2,7 +2,6 @@
 
 #include "BarcodeGenerator.h"
 #include "BarcodeReader.h"
-#include "CameraController.h"
 #include "ImagePreview.h"
 
 #include <QFileDialog>
@@ -96,25 +95,9 @@ MainWindow::MainWindow(QWidget *parent)
 
     buildInterface();
     applyTheme();
-
-    m_cameraController = new CameraController(this);
-
-    connect(m_cameraController, &CameraController::frameReady,
-            this, &MainWindow::handleCameraFrame);
-    connect(m_cameraController, &CameraController::cameraError,
-            this, [this](const QString &message) {
-        showStatus(message, false);
-    });
-
-    if (!m_cameraController->hasCamera())
-        showStatus("No camera detected. You can still use image upload.", false);
 }
 
-MainWindow::~MainWindow()
-{
-    stopCamera();
-    
-}
+MainWindow::~MainWindow() = default;
 
 // ─────────────────────────────────────────────────────────────
 //  Build the whole interface
@@ -169,7 +152,7 @@ void MainWindow::buildInterface()
     sideLayout->addWidget(sectionLbl);
 
     m_navGenerateBtn = makeSideNavButton(QString::fromUtf8("\u2588\u2588\u2588"), "Generate");
-    m_navReadBtn     = makeSideNavButton(QString::fromUtf8("\u25CE"), "Read / Scan");
+    m_navReadBtn     = makeSideNavButton(QString::fromUtf8("\u25CE"), "Read Barcode");
 
     sideLayout->addWidget(m_navGenerateBtn);
     sideLayout->addWidget(m_navReadBtn);
@@ -254,14 +237,9 @@ void MainWindow::buildInterface()
     connect(m_clearGenBtn, &QPushButton::clicked, this, &MainWindow::clearGeneratedBarcode);
     genLayout->addWidget(genPreviewWrap, 1);
 
-    // Result label
-    m_generatedResult = new QLabel("Generated number: —");
-    m_generatedResult->setObjectName("result");
-    genLayout->addWidget(m_generatedResult);
-
     // Save button
     m_saveButton = new QPushButton("  Save Barcode as PNG");
-    m_saveButton->setObjectName("secondaryButton");
+    m_saveButton->setObjectName("primaryButton");   // blue
     m_saveButton->setEnabled(false);
     m_saveButton->setMinimumHeight(44);
     connect(m_saveButton, &QPushButton::clicked, this, &MainWindow::saveBarcodeImage);
@@ -277,12 +255,12 @@ void MainWindow::buildInterface()
     readLayout->setContentsMargins(0, 0, 0, 0);
     readLayout->setSpacing(14);
 
-    QLabel *readTitle = new QLabel("Read / Scan Barcode");
+    QLabel *readTitle = new QLabel("Read Barcode");
     readTitle->setObjectName("pageTitle");
     readLayout->addWidget(readTitle);
 
     QLabel *readSub = new QLabel(
-        "Upload a barcode image or scan one live with your laptop camera.");
+        "Upload a barcode image and the number will be read automatically.");
     readSub->setObjectName("pageSubtitle");
     readSub->setWordWrap(true);
     readLayout->addWidget(readSub);
@@ -293,11 +271,6 @@ void MainWindow::buildInterface()
     m_bigNumberLabel->setAlignment(Qt::AlignCenter);
     m_bigNumberLabel->setMinimumHeight(90);
     readLayout->addWidget(m_bigNumberLabel);
-
-    // Small detected-number text label (secondary)
-    m_readerResult = new QLabel("Detected number: —");
-    m_readerResult->setObjectName("result");
-    readLayout->addWidget(m_readerResult);
 
     // ── Upload section ───────────────────────────────────────
     QHBoxLayout *uploadRow = new QHBoxLayout;
@@ -310,34 +283,10 @@ void MainWindow::buildInterface()
 
     // Uploaded-image preview with floating ✕
     m_uploadedPreview = new ImagePreview("Uploaded image will appear here");
-    m_uploadedPreview->setMinimumHeight(110);
+    m_uploadedPreview->setMinimumHeight(200);
     QWidget *uploadWrap = makePreviewWithClose(m_uploadedPreview, m_clearUploadBtn);
     connect(m_clearUploadBtn, &QPushButton::clicked, this, &MainWindow::clearUploadedImage);
     readLayout->addWidget(uploadWrap, 1);
-
-    // ── Camera section ───────────────────────────────────────
-    QHBoxLayout *cameraRow = new QHBoxLayout;
-    cameraRow->setSpacing(10);
-    QPushButton *startCamBtn = new QPushButton("  Start Camera");
-    startCamBtn->setObjectName("secondaryButton");
-    startCamBtn->setMinimumHeight(44);
-    m_stopCameraButton = new QPushButton("  Stop Camera");
-    m_stopCameraButton->setObjectName("secondaryButton");
-    m_stopCameraButton->setEnabled(false);
-    m_stopCameraButton->setMinimumHeight(44);
-    cameraRow->addWidget(startCamBtn, 1);
-    cameraRow->addWidget(m_stopCameraButton, 1);
-    readLayout->addLayout(cameraRow);
-
-    connect(startCamBtn,       &QPushButton::clicked, this, &MainWindow::startCamera);
-    connect(m_stopCameraButton,&QPushButton::clicked, this, &MainWindow::stopCamera);
-
-    // Camera preview with floating ✕
-    m_cameraPreview = new ImagePreview("Camera preview will appear here");
-    m_cameraPreview->setMinimumHeight(110);
-    QWidget *camWrap = makePreviewWithClose(m_cameraPreview, m_clearCamBtn);
-    connect(m_clearCamBtn, &QPushButton::clicked, this, &MainWindow::clearCameraPreview);
-    readLayout->addWidget(camWrap, 1);
 
     m_pages->addWidget(readPage);       // index 1
 
@@ -363,7 +312,7 @@ void MainWindow::switchPage(int index)
     if (m_statusKind == ThemeManager::StatusKind::Info) {
         m_statusLabel->setText(index == 0
                                ? "Enter a 6-digit number and click Generate."
-                               : "Upload an image or use your camera to read a barcode.");
+                               : "Upload an image to read a barcode.");
     }
 }
 
@@ -408,7 +357,6 @@ void MainWindow::generateBarcode()
 
     m_barcodePreview->setImage(m_generatedImage);
     m_clearGenBtn->setVisible(true);       // show ✕
-    m_generatedResult->setText("Generated number: " + number);
     m_saveButton->setEnabled(true);
     showStatus("Barcode generated successfully.", true);
 }
@@ -418,7 +366,6 @@ void MainWindow::clearGeneratedBarcode()
     m_generatedImage = QImage();
     m_barcodePreview->clearImage();
     m_clearGenBtn->setVisible(false);
-    m_generatedResult->setText("Generated number: —");
     m_saveButton->setEnabled(false);
     m_numberInput->clear();
     m_statusKind = ThemeManager::StatusKind::Info;
@@ -478,60 +425,15 @@ void MainWindow::clearUploadedImage()
     m_uploadedPreview->clearImage();
     m_clearUploadBtn->setVisible(false);
     m_bigNumberLabel->setText("—");
-    m_readerResult->setText("Detected number: —");
     m_statusKind = ThemeManager::StatusKind::Info;
-    m_statusLabel->setText("Upload an image or use your camera to read a barcode.");
+    m_statusLabel->setText("Upload an image to read a barcode.");
     m_statusLabel->setStyleSheet(ThemeManager::statusStyle(m_mode, m_statusKind));
-}
-
-void MainWindow::startCamera()
-{
-    if (!m_cameraController->hasCamera()) {
-        showStatus("No camera is available on this device.", false);
-        return;
-    }
-
-    m_cameraController->start();
-    m_stopCameraButton->setEnabled(true);
-    m_clearCamBtn->setVisible(true);       // show ✕
-    showStatus("Camera started. Hold a barcode in front of the camera.", true);
-}
-
-void MainWindow::stopCamera()
-{
-    if (m_cameraController)
-        m_cameraController->stop();
-
-    if (m_stopCameraButton)
-        m_stopCameraButton->setEnabled(false);
-}
-
-void MainWindow::clearCameraPreview()
-{
-    stopCamera();
-    m_cameraPreview->clearImage();
-    m_clearCamBtn->setVisible(false);
-    m_bigNumberLabel->setText("—");
-    m_readerResult->setText("Detected number: —");
-    m_statusKind = ThemeManager::StatusKind::Info;
-    m_statusLabel->setText("Upload an image or use your camera to read a barcode.");
-    m_statusLabel->setStyleSheet(ThemeManager::statusStyle(m_mode, m_statusKind));
-}
-
-void MainWindow::handleCameraFrame(const QImage &frame)
-{
-    m_cameraPreview->setImage(frame);
-
-    const QString number = BarcodeReader::decodeImage(frame);
-    if (!number.isEmpty())
-        showDecodedNumber(number);
 }
 
 void MainWindow::showDecodedNumber(const QString &number)
 {
     if (number.isEmpty()) {
         m_bigNumberLabel->setText("—");
-        m_readerResult->setText("Detected number: Not found");
         showStatus("No valid six-digit Code 39 barcode detected.", false);
         return;
     }
@@ -544,7 +446,6 @@ void MainWindow::showDecodedNumber(const QString &number)
     }
 
     m_bigNumberLabel->setText(spaced);
-    m_readerResult->setText("Detected number: " + number);
     showStatus("Barcode read successfully.", true);
 }
 
