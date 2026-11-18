@@ -7,13 +7,16 @@
 class BarcodeReader
 {
 public:
-    // Attempts to decode a Code 39 barcode from an image.
-    // Returns an empty string if no valid six-digit barcode is found.
+    // Reads a Code 39 barcode (exactly six digits, first digit 1-9) from an image
+    // or a camera frame.
+    //
+    // It works when the barcode is upside down, vertical, tilted, a bit blurry or
+    // only a small part of the picture. A result is returned only when several
+    // scan lines agree on the same number, so wrong "mixed up" numbers are
+    // rejected. Returns an empty string when nothing reliable is found.
+    //
+    // This function is thread-safe, so the camera can call it from a worker thread.
     static QString decodeImage(const QImage &image);
-
-private:
-    static QString decodeRow(const QImage &image, int y);
-    static QString characterForPattern(const QString &pattern);
 };
 
 #endif // BARCODEREADER_H
