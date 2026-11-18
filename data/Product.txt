@@ -1,4 +1,4 @@
-101 100001 MILK1L Milk count 120.00 2.00 5.00 44 barcodes/barcode_100001.png #
+101 100001 MILK1L Milk count 120.00 2.00 5.00 40 barcodes/barcode_100001.png #
 102 100002 BREAWD Bread count 80.00 1.50 0.00 100 barcodes/barcode_100002.png #
 103 100003 SUGAR1 Sugar weight 160.00 3.00 10.00 30 barcodes/barcode_100003.png #
 104 100004 RICEL5 Rice weight 450.00 5.00 20.00 20 barcodes/barcode_100004.png #
@@ -7,4 +7,4 @@
 107 100007 SALTPK Salt count 50.00 0.50 0.00 80 barcodes/barcode_100007.png #
 108 100008 CHICKN Chicken weight 600.00 10.00 25.00 10 barcodes/barcode_100008.png #
 109 100009 YOGURT Yogurt count 90.00 1.00 5.00 25 barcodes/barcode_100009.png #
-110 100010 BUTLRP Butter count 280.00 3.50 0.00 13 barcodes/barcode_100010.png #
+110 100010 BUTLRP Butter count 280.00 3.50 0.00 20 barcodes/barcode_100010.png #

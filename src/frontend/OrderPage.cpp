@@ -27,6 +27,7 @@
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QScrollArea>
+#include <QSizePolicy>
 #include <QStackedWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -553,20 +554,27 @@ QWidget *OrderPage::buildCustomerStep()
 
     QFrame *formFrame = new QFrame;
     formFrame->setObjectName("panel");
-    formFrame->setMaximumWidth(520);
     QFormLayout *form = new QFormLayout(formFrame);
-    form->setContentsMargins(18, 16, 18, 16);
-    form->setSpacing(10);
+    form->setContentsMargins(36, 34, 36, 34);
+    form->setSpacing(24);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 
     m_customerNameEdit = new QLineEdit;
-    m_customerNameEdit->setPlaceholderText("e.g. Muhammad Khubaib");
+    m_customerNameEdit->setPlaceholderText("Enter customer name");
     m_customerNameEdit->setObjectName("compactInput");
-    m_customerNameEdit->setMinimumHeight(32);
+    m_customerNameEdit->setStyleSheet("font-size: 16px; padding: 10px 14px;");
+    m_customerNameEdit->setMinimumHeight(72);
+    m_customerNameEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     m_customerContactEdit = new QLineEdit;
-    m_customerContactEdit->setPlaceholderText("Optional – e.g. 03001234567");
+    m_customerContactEdit->setPlaceholderText("Enter phone number (optional)");
     m_customerContactEdit->setObjectName("compactInput");
-    m_customerContactEdit->setMinimumHeight(32);
+    m_customerContactEdit->setStyleSheet("font-size: 16px; padding: 10px 14px;");
+    m_customerContactEdit->setMinimumHeight(72);
+    m_customerContactEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_customerContactEdit->setMaxLength(11);
+    m_customerContactEdit->setValidator(
+        new QRegularExpressionValidator(QRegularExpression("[0-9]{0,11}"), m_customerContactEdit));
 
     m_previewOrderIdLbl = new QLabel("—");
     m_previewOrderIdLbl->setObjectName("sectionTitle");
@@ -576,7 +584,7 @@ QWidget *OrderPage::buildCustomerStep()
 
     QLabel *l1 = new QLabel("Customer Name *:");
     l1->setObjectName("sectionTitle");
-    QLabel *l2 = new QLabel("Customer Contact:");
+    QLabel *l2 = new QLabel("Phone Number (optional):");
     l2->setObjectName("pageSubtitle");
     QLabel *l4 = new QLabel("8-digit Order ID:");
     l4->setObjectName("pageSubtitle");
@@ -588,7 +596,9 @@ QWidget *OrderPage::buildCustomerStep()
     form->addRow(l4, m_previewOrderIdLbl);
     form->addRow(l5, m_previewOrderDateLbl);
 
-    lay->addWidget(formFrame, 0, Qt::AlignLeft);
+    lay->addWidget(formFrame);
+
+    // Keep the customer form spacious without displaying the extra guide panel.
     lay->addStretch();
 
     // Navigation
@@ -629,6 +639,11 @@ bool OrderPage::validateCustomerName(bool goToCustomerStep)
     else if (!Order::isValidCustomerName(raw))
         error = "Customer name can contain only letters and spaces.\n"
                 "Numbers and special symbols are not allowed.";
+
+    const QString phone = m_customerContactEdit->text().trimmed();
+    if (error.isEmpty() && !phone.isEmpty() &&
+        (phone.length() != 11 || !QRegularExpression("^[0-9]{11}$").match(phone).hasMatch()))
+        error = "Phone number must contain exactly 11 digits, or leave it empty.";
 
     if (error.isEmpty())
         return true;
@@ -692,6 +707,8 @@ QWidget *OrderPage::buildPaymentStep()
     m_amountTenderedEdit = new QLineEdit;
     m_amountTenderedEdit->setPlaceholderText("Enter amount paid by customer");
     m_amountTenderedEdit->setMinimumHeight(40);
+    m_amountTenderedEdit->setValidator(
+        new QRegularExpressionValidator(QRegularExpression("[0-9]*\\.?[0-9]{0,2}"), m_amountTenderedEdit));
 
     m_changeReturnLbl = new QLabel("Change to Return: PKR 0.00");
     m_changeReturnLbl->setObjectName("sectionTitle");
@@ -741,7 +758,11 @@ QWidget *OrderPage::buildPaymentStep()
     nextBtn->setObjectName("primaryButton");
     nextBtn->setMinimumHeight(44);
     nextBtn->setCursor(Qt::PointingHandCursor);
-    connect(nextBtn, &QPushButton::clicked, this, [this] { goToStep(5); });
+    connect(nextBtn, &QPushButton::clicked, this, [this] {
+        if (!validateCashPayment(true))
+            return;
+        goToStep(5);
+    });
 
     navRow->addWidget(backBtn);
     navRow->addStretch();
@@ -779,12 +800,42 @@ void OrderPage::onAmountTenderedChanged(const QString &text)
     bool ok = false;
     double given = text.toDouble(&ok);
     Bill b = buildBill();
-    if (ok && given >= b.totalPayable) {
-        double change = given - b.totalPayable;
-        m_changeReturnLbl->setText(QString("Change to Return: PKR %1").arg(change, 0, 'f', 2));
-    } else {
+    if (text.trimmed().isEmpty()) {
         m_changeReturnLbl->setText("Change to Return: PKR 0.00");
+        m_changeReturnLbl->setStyleSheet("color: #10b981; font-weight: bold;");
+    } else if (ok && given >= b.totalPayable) {
+        const double change = given - b.totalPayable;
+        m_changeReturnLbl->setText(QString("Change to Return: PKR %1").arg(change, 0, 'f', 2));
+        m_changeReturnLbl->setStyleSheet("color: #10b981; font-weight: bold;");
+    } else if (ok) {
+        const double remaining = b.totalPayable - given;
+        m_changeReturnLbl->setText(QString("Amount Remaining: PKR %1").arg(remaining, 0, 'f', 2));
+        m_changeReturnLbl->setStyleSheet("color: #ef4444; font-weight: bold;");
+    } else {
+        m_changeReturnLbl->setText("Enter a valid cash amount.");
+        m_changeReturnLbl->setStyleSheet("color: #ef4444; font-weight: bold;");
     }
+}
+
+bool OrderPage::validateCashPayment(bool showMessage)
+{
+    if (m_paymentModeCombo->currentText() != "cash" ||
+        m_amountTenderedEdit->text().trimmed().isEmpty())
+        return true;
+
+    bool ok = false;
+    const double given = m_amountTenderedEdit->text().toDouble(&ok);
+    const double total = buildBill().totalPayable;
+
+    if (ok && given >= 0.0 && given >= total)
+        return true;
+
+    if (showMessage) {
+        QMessageBox::warning(this, "Insufficient Cash",
+            QString("Cash received must be at least PKR %1.").arg(total, 0, 'f', 2));
+        m_amountTenderedEdit->setFocus();
+    }
+    return false;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -833,7 +884,7 @@ QWidget *OrderPage::buildBillStep()
     dialogBtn->setCursor(Qt::PointingHandCursor);
     connect(dialogBtn, &QPushButton::clicked, this, &OrderPage::generateBill);
 
-    m_completeOrderBtn = new QPushButton("Complete Order");
+    m_completeOrderBtn = new QPushButton("Confirm Order");
     m_completeOrderBtn->setObjectName("primaryButton");
     m_completeOrderBtn->setMinimumHeight(44);
     m_completeOrderBtn->setCursor(Qt::PointingHandCursor);
@@ -1533,23 +1584,31 @@ bool OrderPage::saveCurrentOrderAndBill(bool showPrompt)
     }
 
     m_orderAlreadySaved = true;
-    m_billStatusBadge->setText("\u2714 ORDER RECORDED & BILL SAVED");
+    m_billStatusBadge->setText("\u2714 ORDER CONFIRMED");
     m_billStatusBadge->setStyleSheet("background-color: #12301f; color: #7ee2a8; border: 1px solid #1f4d33; padding: 6px 12px; border-radius: 6px; font-weight: bold;");
     m_completeOrderBtn->setEnabled(false);
     m_newOrderBtn->setEnabled(true);
 
-    emit statusMessage(QString("Order %1 and Bill %2 saved successfully!").arg(order.orderId).arg(bill.billId), true);
-    if (showPrompt) {
-        QMessageBox::information(this, "Success",
-            QString("Order %1 successfully recorded!\nBill %2 saved to Bill.txt.\nInventory stock updated.")
-                .arg(order.orderId).arg(bill.billId));
-    }
+    emit statusMessage("Order confirmed successfully.", true);
     return true;
 }
 
 void OrderPage::completeAndSaveOrder()
 {
-    saveCurrentOrderAndBill(true);
+    if (!validateCashPayment(true))
+        return;
+
+    const QMessageBox::StandardButton answer = QMessageBox::question(
+        this, "Confirm Order",
+        "Do you want to confirm this order?",
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No);
+
+    if (answer != QMessageBox::Yes)
+        return;
+
+    // File updates are handled internally; the cashier only confirms the order.
+    saveCurrentOrderAndBill(false);
 }
 
 void OrderPage::resetNewOrder()
