@@ -2,9 +2,16 @@
 
 #include "BarcodeGenerator.h"
 #include "BarcodeReader.h"
+#include "CameraWidget.h"
 #include "ImagePreview.h"
+#include "OrderPage.h"
+#include "ProductDescriptionDialog.h"
+#include "ProductRepository.h"
 
+#include <QCoreApplication>
+#include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -13,6 +20,8 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QStackedWidget>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -88,16 +97,48 @@ static QWidget *makePreviewWithClose(ImagePreview *preview,
 }
 
 // ─────────────────────────────────────────────────────────────
+//  Helper: returns "<dir>/<base>.png", or "<dir>/<base>_1.png",
+//  "<dir>/<base>_2.png" ... so an older picture is never overwritten.
+// ─────────────────────────────────────────────────────────────
+static QString uniquePngPath(const QString &dir, const QString &base)
+{
+    const QDir d(dir);
+    QString candidate = d.filePath(base + ".png");
+    for (int n = 1; QFileInfo::exists(candidate); ++n)
+        candidate = d.filePath(QString("%1_%2.png").arg(base).arg(n));
+    return candidate;
+}
+
+// ─────────────────────────────────────────────────────────────
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
 {
     m_mode = ThemeManager::loadSavedMode();
 
+    // ── Data directory ───────────────────────────────────────
+    // Prefer the project's source data directory if it exists, so changes
+    // are directly visible in the project repository that developers inspect.
+    const QString devDataDir = QDir::cleanPath(QCoreApplication::applicationDirPath() + "/../data");
+    if (QFileInfo::exists(devDataDir + "/Product.txt")) {
+        m_dataDir = devDataDir;
+    } else {
+        m_dataDir = QCoreApplication::applicationDirPath() + "/data";
+        QDir().mkpath(m_dataDir);
+    }
+
+    // ── Product repository ────────────────────────────────────
+    QString productPath = m_dataDir + "/Product.txt";
+    m_productRepo = new ProductRepository(productPath);
+    m_productRepo->load();
+
     buildInterface();
     applyTheme();
 }
 
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow()
+{
+    delete m_productRepo;
+}
 
 // ─────────────────────────────────────────────────────────────
 //  Build the whole interface
@@ -153,9 +194,23 @@ void MainWindow::buildInterface()
 
     m_navGenerateBtn = makeSideNavButton(QString::fromUtf8("\u2588\u2588\u2588"), "Generate");
     m_navReadBtn     = makeSideNavButton(QString::fromUtf8("\u25CE"), "Read Barcode");
+    m_navPosBtn      = makeSideNavButton(QString::fromUtf8("\u2302"), "POS / Order");
 
     sideLayout->addWidget(m_navGenerateBtn);
     sideLayout->addWidget(m_navReadBtn);
+
+    // ── POS section ──────────────────────────────────────────
+    QFrame *posDivider = new QFrame;
+    posDivider->setObjectName("divider");
+    posDivider->setFixedHeight(1);
+    sideLayout->addWidget(posDivider);
+
+    QLabel *posSectionLbl = new QLabel("POINT OF SALE");
+    posSectionLbl->setObjectName("sideSection");
+    posSectionLbl->setContentsMargins(20, 16, 20, 6);
+    sideLayout->addWidget(posSectionLbl);
+
+    sideLayout->addWidget(m_navPosBtn);
     sideLayout->addStretch();
 
     QFrame *div2 = new QFrame;
@@ -260,7 +315,8 @@ void MainWindow::buildInterface()
     readLayout->addWidget(readTitle);
 
     QLabel *readSub = new QLabel(
-        "Upload a barcode image and the number will be read automatically.");
+        "Upload a barcode image, or press Start Camera and show the barcode to the camera. "
+        "The number is read automatically.");
     readSub->setObjectName("pageSubtitle");
     readSub->setWordWrap(true);
     readLayout->addWidget(readSub);
@@ -269,7 +325,7 @@ void MainWindow::buildInterface()
     m_bigNumberLabel = new QLabel("—");
     m_bigNumberLabel->setObjectName("bigNumber");
     m_bigNumberLabel->setAlignment(Qt::AlignCenter);
-    m_bigNumberLabel->setMinimumHeight(90);
+    m_bigNumberLabel->setMinimumHeight(70);
     readLayout->addWidget(m_bigNumberLabel);
 
     // ── Upload section ───────────────────────────────────────
@@ -281,14 +337,60 @@ void MainWindow::buildInterface()
     uploadRow->addWidget(uploadButton, 1);
     readLayout->addLayout(uploadRow);
 
-    // Uploaded-image preview with floating ✕
+    // Upload image and live camera previews side by side
+    QWidget *uploadPanel = new QWidget;
+    QVBoxLayout *uploadPanelLayout = new QVBoxLayout(uploadPanel);
+    uploadPanelLayout->setContentsMargins(0, 0, 0, 0);
+    uploadPanelLayout->setSpacing(8);
+
+    QLabel *uploadTitle = new QLabel("Uploaded Image");
+    uploadTitle->setObjectName("pageSubtitle");
+    uploadPanelLayout->addWidget(uploadTitle);
+
     m_uploadedPreview = new ImagePreview("Uploaded image will appear here");
-    m_uploadedPreview->setMinimumHeight(200);
+    m_uploadedPreview->setMinimumHeight(240);
+    m_uploadedPreview->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     QWidget *uploadWrap = makePreviewWithClose(m_uploadedPreview, m_clearUploadBtn);
     connect(m_clearUploadBtn, &QPushButton::clicked, this, &MainWindow::clearUploadedImage);
-    readLayout->addWidget(uploadWrap, 1);
+    uploadPanelLayout->addWidget(uploadWrap, 1);
+
+    m_cameraWidget = new CameraWidget;
+    connect(m_cameraWidget, &CameraWidget::scanningStarted, this, [this] {
+        m_bigNumberLabel->setText("—");
+        m_statusKind = ThemeManager::StatusKind::Info;
+        m_statusLabel->setText("Camera starting. Hold the barcode steady in front of it.");
+        m_statusLabel->setStyleSheet(ThemeManager::statusStyle(m_mode, m_statusKind));
+    });
+    connect(m_cameraWidget, &CameraWidget::barcodeDetected,
+            this, &MainWindow::showDecodedNumber);
+    connect(m_cameraWidget, &CameraWidget::cameraError,
+            this, [this](const QString &message) {
+                showStatus(message, false);
+            });
+
+    QHBoxLayout *previewRow = new QHBoxLayout;
+    previewRow->setSpacing(14);
+    previewRow->addWidget(uploadPanel, 1);
+    previewRow->addWidget(m_cameraWidget, 1);
+    readLayout->addLayout(previewRow, 1);
 
     m_pages->addWidget(readPage);       // index 1
+
+    // ════════════════════════════════════════════════════════
+    //  PAGE 2 : POS / RECORD ORDER
+    // ════════════════════════════════════════════════════════
+    // Data directory resolving (mirrors constructor logic so it also works
+    // when buildInterface() is called early in the ctor chain)
+    QString dataDir = m_dataDir;
+    if (dataDir.isEmpty())
+        dataDir = QCoreApplication::applicationDirPath() + "/data";
+
+    m_orderPage = new OrderPage(m_productRepo, dataDir);
+    connect(m_orderPage, &OrderPage::statusMessage,
+            this, [this](const QString &text, bool ok) {
+                showStatus(text, ok);
+            });
+    m_pages->addWidget(m_orderPage);    // index 2
 
     rootRow->addWidget(contentArea, 1);
     setCentralWidget(central);
@@ -296,6 +398,7 @@ void MainWindow::buildInterface()
     // Wire sidebar navigation
     connect(m_navGenerateBtn, &QPushButton::clicked, this, [this]{ switchPage(0); });
     connect(m_navReadBtn,     &QPushButton::clicked, this, [this]{ switchPage(1); });
+    connect(m_navPosBtn,      &QPushButton::clicked, this, [this]{ switchPage(2); });
 
     switchPage(0);  // start on Generate page
 }
@@ -308,11 +411,27 @@ void MainWindow::switchPage(int index)
 
     m_navGenerateBtn->setChecked(index == 0);
     m_navReadBtn->setChecked(index == 1);
+    m_navPosBtn->setChecked(index == 2);
+
+    // Stop cameras when leaving their respective pages
+    if (index != 1)
+        m_cameraWidget->stopCamera();
+    if (index != 2 && m_orderPage)
+        m_orderPage->stopCamera();
+
+    // Pass the current stylesheet to the POS page so dialogs it opens inherit it.
+    if (m_orderPage)
+        m_orderPage->setAppStyleSheet(ThemeManager::styleSheet(m_mode));
 
     if (m_statusKind == ThemeManager::StatusKind::Info) {
-        m_statusLabel->setText(index == 0
-                               ? "Enter a 6-digit number and click Generate."
-                               : "Upload an image to read a barcode.");
+        QString msg;
+        switch (index) {
+        case 0: msg = "Enter a 6-digit number and click Generate."; break;
+        case 1: msg = "Upload an image or scan a barcode using your camera."; break;
+        case 2: msg = "Scan barcodes or enter them manually to build an order."; break;
+        default: break;
+        }
+        m_statusLabel->setText(msg);
     }
 }
 
@@ -326,6 +445,10 @@ void MainWindow::applyTheme()
                                ? QString::fromUtf8("\u263E  Dark mode")
                                : QString::fromUtf8("\u2600  Light mode"));
     m_themeButton->setToolTip("Switch between light and dark appearance");
+
+    // Keep the POS page dialogs in sync with the chosen theme
+    if (m_orderPage)
+        m_orderPage->setAppStyleSheet(ThemeManager::styleSheet(m_mode));
 }
 
 void MainWindow::toggleTheme()
@@ -349,6 +472,7 @@ void MainWindow::generateBarcode()
     }
 
     m_generatedImage = BarcodeGenerator::generate(number);
+    m_generatedNumber = number;
 
     if (m_generatedImage.isNull()) {
         showStatus("Barcode generation failed.", false);
@@ -364,6 +488,7 @@ void MainWindow::generateBarcode()
 void MainWindow::clearGeneratedBarcode()
 {
     m_generatedImage = QImage();
+    m_generatedNumber.clear();
     m_barcodePreview->clearImage();
     m_clearGenBtn->setVisible(false);
     m_saveButton->setEnabled(false);
@@ -378,8 +503,22 @@ void MainWindow::saveBarcodeImage()
     if (m_generatedImage.isNull())
         return;
 
+    // Pictures go to one tidy folder (Pictures/ShopScan) instead of the project
+    // folder. The last folder the user chose is remembered.
+    QSettings settings;
+    const QString defaultDir =
+        QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/ShopScan";
+    QString dir = settings.value("saveDir", defaultDir).toString();
+    if (!QDir(dir).exists() && !QDir().mkpath(dir))
+        dir = QDir::homePath();
+
+    // Suggested name contains the number and is never an existing file,
+    // so every new barcode is stored as its own picture:
+    //   barcode_123456.png, barcode_123456_1.png, barcode_654321.png ...
+    const QString suggested = uniquePngPath(dir, "barcode_" + m_generatedNumber);
+
     const QString filePath = QFileDialog::getSaveFileName(
-        this, "Save Barcode", "barcode.png", "PNG Image (*.png)");
+        this, "Save Barcode", suggested, "PNG Image (*.png)");
 
     if (filePath.isEmpty())
         return;
@@ -388,10 +527,12 @@ void MainWindow::saveBarcodeImage()
     if (!finalPath.endsWith(".png", Qt::CaseInsensitive))
         finalPath += ".png";
 
-    if (BarcodeGenerator::savePng(m_generatedImage, finalPath))
-        showStatus("Barcode saved: " + finalPath, true);
-    else
+    if (BarcodeGenerator::savePng(m_generatedImage, finalPath)) {
+        settings.setValue("saveDir", QFileInfo(finalPath).absolutePath());
+        showStatus("Barcode saved: " + QDir::toNativeSeparators(finalPath), true);
+    } else {
         showStatus("Could not save the barcode image.", false);
+    }
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -446,7 +587,7 @@ void MainWindow::showDecodedNumber(const QString &number)
     }
 
     m_bigNumberLabel->setText(spaced);
-    showStatus("Barcode read successfully.", true);
+    showStatus("Barcode read successfully: " + number, true);
 }
 
 void MainWindow::showStatus(const QString &message, bool success)
