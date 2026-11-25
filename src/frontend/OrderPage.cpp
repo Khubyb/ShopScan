@@ -1,14 +1,20 @@
 // ============================================================
 // OrderPage.cpp
+// POS order-recording widget with fast cashier workflow (Increment 3)
 // ============================================================
 
 #include "OrderPage.h"
 
 #include "BillDialog.h"
+#include "BillPrintDialog.h"
 #include "BillRepository.h"
 #include "CameraWidget.h"
 #include "OrderRepository.h"
 #include "ProductDescriptionDialog.h"
+#include "ProductLookupDialog.h"
+#include "HeldOrdersDialog.h"
+#include "BillCalculator.h"
+#include "PDFGenerator.h"
 
 #include <QComboBox>
 #include <QCoreApplication>
@@ -35,12 +41,18 @@
 #include <QVBoxLayout>
 
 // ─────────────────────────────────────────────────────────────
-OrderPage::OrderPage(ProductRepository *productRepo,
-                     const QString     &dataDir,
-                     QWidget           *parent)
+OrderPage::OrderPage(ProductRepository    *productRepo,
+                     const QString        &dataDir,
+                     SeasonManager        *seasonMgr,
+                     OrderEditor          *orderEditor,
+                     BillDetailRepository *billDetailRepo,
+                     QWidget              *parent)
     : QWidget(parent)
     , m_productRepo(productRepo)
     , m_dataDir(dataDir)
+    , m_seasonMgr(seasonMgr)
+    , m_orderEditor(orderEditor)
+    , m_billDetailRepo(billDetailRepo)
 {
     buildUi();
 }
@@ -56,6 +68,167 @@ void OrderPage::stopCamera()
         m_cameraWidget->stopCamera();
 }
 
+void OrderPage::openProductLookup()
+{
+    ProductLookupDialog dlg(m_productRepo, this);
+    if (dlg.exec() == QDialog::Accepted) {
+        auto optP = dlg.getSelectedProduct();
+        if (optP.has_value()) {
+            const int qty = dlg.getSelectedQuantity();
+            addProductToCart(optP.value(), qty);
+            updateLastScannedCard(optP.value(), qty);
+            goToStep(0); // Show product information in left window
+        }
+    }
+}
+
+void OrderPage::holdCurrentOrder()
+{
+    if (m_cart.isEmpty()) {
+        emit statusMessage("Cart is empty — nothing to hold.", false);
+        return;
+    }
+
+    ensureOrderAndBillIds();
+
+    Order order = buildOrder();
+    order.status = "on-hold";
+    QList<OrderDetail> details = buildOrderDetails();
+    QString orderPath  = m_dataDir + "/Order.txt";
+    QString detailPath = m_dataDir + "/OrderDetail.txt";
+    OrderRepository repo(orderPath, detailPath);
+    const bool replacingDetails = !repo.loadDetailsForOrder(order.orderId).isEmpty();
+
+    if (repo.saveOrder(order) && (replacingDetails
+                                      ? repo.updateDetailsForOrder(order.orderId, details)
+                                      : repo.saveDetails(details))) {
+        emit statusMessage(QString("Order #%1 held.").arg(order.orderId), true);
+        resetNewOrder();
+    } else {
+        emit statusMessage("Could not hold order — disk error.", false);
+    }
+}
+
+void OrderPage::resumeHeldOrder()
+{
+    QString orderPath  = m_dataDir + "/Order.txt";
+    QString detailPath = m_dataDir + "/OrderDetail.txt";
+    OrderRepository repo(orderPath, detailPath);
+
+    HeldOrdersDialog dlg(&repo, this);
+    if (dlg.exec() == QDialog::Accepted) {
+        const QString oid = dlg.selectedOrderId();
+        if (oid.isEmpty()) return;
+
+        auto optOrder = repo.findOrderById(oid);
+        if (!optOrder.has_value()) return;
+
+        // Clear current cart and load the held order
+        m_cart.clear();
+        m_currentOrderId = oid;
+        m_currentBillId = Bill::generateId();
+
+        m_customerNameEdit->setText(optOrder->customerName);
+        m_customerContactEdit->setText(optOrder->customerContact == "-" ? "" : optOrder->customerContact);
+
+        for (const OrderDetail &od : repo.loadDetailsForOrder(oid)) {
+            auto optP = m_productRepo->findById(od.productId);
+            if (optP.has_value()) {
+                CartItem ci;
+                ci.product  = optP.value();
+                ci.quantity = od.quantity;
+                m_cart.append(ci);
+            }
+        }
+
+        // Update the order status from 'on-hold' to 'in-progress' in Order.txt
+        Order updatedO = optOrder.value();
+        updatedO.status = "in-progress";
+        repo.updateOrder(updatedO);
+
+        refreshCartTable();
+        goToStep(2); // Jump to cart review
+        emit statusMessage(QString("Resumed on-hold order #%1.").arg(oid), true);
+    }
+}
+
+void OrderPage::quickCheckout()
+{
+    if (m_cart.isEmpty()) {
+        emit statusMessage("Cart is empty.", false);
+        return;
+    }
+    goToStep(4); // Payment step
+}
+
+void OrderPage::loadOrderForEditing(const QString &orderId)
+{
+    QString orderPath  = m_dataDir + "/Order.txt";
+    QString detailPath = m_dataDir + "/OrderDetail.txt";
+    OrderRepository repo(orderPath, detailPath);
+
+    auto optOrder = repo.findOrderById(orderId);
+    if (!optOrder.has_value()) {
+        QMessageBox::warning(this, "Order Not Found", QString("Order #%1 could not be found.").arg(orderId));
+        return;
+    }
+
+    const Order o = optOrder.value();
+    m_cart.clear();
+    m_isEditingExistingOrder = true;
+    m_editingOriginalOrderId = orderId;
+    m_currentOrderId = orderId;
+
+    // Check existing bill
+    QString billPath = m_dataDir + "/Bill.txt";
+    BillRepository bRepo(billPath);
+    auto optB = bRepo.findByOrderId(orderId);
+    if (optB.has_value()) {
+        m_currentBillId = optB->billId;
+    } else {
+        m_currentBillId = Bill::generateId();
+    }
+
+    m_customerNameEdit->setText(o.customerName);
+    m_customerContactEdit->setText(o.customerContact == "-" ? "" : o.customerContact);
+    if (m_orderStatusCombo) {
+        const int statusIndex = m_orderStatusCombo->findText(o.status, Qt::MatchFixedString);
+        if (statusIndex >= 0) m_orderStatusCombo->setCurrentIndex(statusIndex);
+    }
+
+    // Populate payment mode
+    for (int i = 0; i < m_paymentModeCombo->count(); ++i) {
+        if (m_paymentModeCombo->itemText(i).toLower() == o.paymentMode.toLower()) {
+            m_paymentModeCombo->setCurrentIndex(i);
+            break;
+        }
+    }
+    if (m_merchantCombo) {
+        const int merchantIndex = m_merchantCombo->findText(o.paymentMerchant, Qt::MatchFixedString);
+        if (merchantIndex >= 0) m_merchantCombo->setCurrentIndex(merchantIndex);
+        else if (m_customMerchantEdit) m_customMerchantEdit->setText(o.paymentMerchant);
+    }
+    if (m_amountTenderedEdit) {
+        const double amountAlreadyReceived = optB.has_value() ? optB->amountReceived : o.paymentAmount;
+        m_amountTenderedEdit->setText(QString::number(amountAlreadyReceived, 'f', 2));
+    }
+
+    // Load items
+    for (const OrderDetail &od : repo.loadDetailsForOrder(orderId)) {
+        auto optP = m_productRepo->findById(od.productId);
+        if (optP.has_value()) {
+            CartItem ci;
+            ci.product  = optP.value();
+            ci.quantity = od.quantity;
+            m_cart.append(ci);
+        }
+    }
+
+    refreshCartTable();
+    goToStep(2); // Cart step
+    emit statusMessage(QString("Editing Order #%1 (Status: %2). Make edits and confirm.").arg(orderId).arg(o.status.toUpper()), true);
+}
+
 // ─────────────────────────────────────────────────────────────
 //  UI Construction
 // ─────────────────────────────────────────────────────────────
@@ -63,9 +236,76 @@ void OrderPage::buildUi()
 {
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
-    root->setSpacing(12);
+    root->setSpacing(10);
 
-    // ── Top Stepper Navigation Bar ────────────────────────────
+    // ── Cashier barcode entry and product lookup ──────────────
+    QFrame *fastBar = new QFrame(this);
+    m_fastBarFrame = fastBar;
+    fastBar->setStyleSheet("background-color: #0f172a; border: 1px solid #1e293b; border-radius: 8px; padding: 6px;");
+    QHBoxLayout *fastLay = new QHBoxLayout(fastBar);
+    fastLay->setContentsMargins(8, 4, 8, 4);
+    fastLay->setSpacing(10);
+
+    QLabel *fastIcon = new QLabel("BARCODE");
+    fastIcon->setStyleSheet("color: #38bdf8; font-weight: bold; font-size: 12px;");
+    fastLay->addWidget(fastIcon);
+
+    // Unified bar container where OK button is placed at the left corner inside the bar
+    QFrame *barcodeBarFrame = new QFrame;
+    barcodeBarFrame->setStyleSheet(
+        "QFrame { background-color: #1e293b; border: 1px solid #334155; border-radius: 6px; } "
+        "QFrame:focus-within { border: 1px solid #38bdf8; }");
+    QHBoxLayout *barInnerLay = new QHBoxLayout(barcodeBarFrame);
+    barInnerLay->setContentsMargins(0, 0, 0, 0);
+    barInnerLay->setSpacing(0);
+
+    // OK button placed inside the bar at the left side corner
+    m_fastBarcodeOkBtn = new QPushButton("OK");
+    m_fastBarcodeOkBtn->setObjectName("primaryButton");
+    m_fastBarcodeOkBtn->setMinimumHeight(34);
+    m_fastBarcodeOkBtn->setMinimumWidth(58);
+    m_fastBarcodeOkBtn->setCursor(Qt::PointingHandCursor);
+    m_fastBarcodeOkBtn->setStyleSheet(
+        "QPushButton { background-color: #0284c7; color: #ffffff; font-weight: bold; font-size: 12px; "
+        "border: none; border-top-left-radius: 5px; border-bottom-left-radius: 5px; "
+        "border-top-right-radius: 0px; border-bottom-right-radius: 0px; padding: 0 16px; } "
+        "QPushButton:hover { background-color: #0369a1; } QPushButton:pressed { background-color: #075985; }");
+    connect(m_fastBarcodeOkBtn, &QPushButton::clicked, this, [this] {
+        if (m_currentStep != 0) goToStep(0);
+        submitFastBarcodeIfPresent();
+    });
+    barInnerLay->addWidget(m_fastBarcodeOkBtn);
+
+    m_fastBarcodeInput = new QLineEdit;
+    m_fastBarcodeInput->setPlaceholderText("Type a barcode...");
+    m_fastBarcodeInput->setMaxLength(6);
+    m_fastBarcodeInput->setValidator(new QRegularExpressionValidator(QRegularExpression("[0-9]{0,6}"), m_fastBarcodeInput));
+    m_fastBarcodeInput->setMinimumHeight(34);
+    m_fastBarcodeInput->setStyleSheet(
+        "QLineEdit { background: transparent; color: #f8fafc; font-weight: 500; font-size: 13px; "
+        "border: none; padding: 0 12px; }");
+    connect(m_fastBarcodeInput, &QLineEdit::returnPressed, this, [this] {
+        if (m_currentStep != 0) goToStep(0);
+        submitFastBarcodeIfPresent();
+    });
+    barInnerLay->addWidget(m_fastBarcodeInput, 1);
+
+    fastLay->addWidget(barcodeBarFrame, 1);
+
+    QPushButton *lookupBtn = new QPushButton("Product Lookup");
+    lookupBtn->setObjectName("primaryButton");
+    lookupBtn->setMinimumHeight(36);
+    lookupBtn->setCursor(Qt::PointingHandCursor);
+    lookupBtn->setStyleSheet(
+        "QPushButton { background-color: #10b981; color: #ffffff; font-weight: bold; font-size: 13px; "
+        "border-radius: 6px; padding: 0 16px; border: 1px solid #34d399; } "
+        "QPushButton:hover { background-color: #059669; } QPushButton:pressed { background-color: #047857; }");
+    connect(lookupBtn, &QPushButton::clicked, this, &OrderPage::openProductLookup);
+    fastLay->addWidget(lookupBtn);
+
+    root->addWidget(fastBar);
+
+    // ── Stepper Navigation Bar ────────────────────────────
     QFrame *stepperFrame = new QFrame(this);
     stepperFrame->setObjectName("panel");
     stepperFrame->setStyleSheet(
@@ -74,21 +314,14 @@ void OrderPage::buildUi()
     stepLay->setContentsMargins(6, 6, 6, 6);
     stepLay->setSpacing(6);
 
-    const QStringList stepNames = {
-        "1. Scan Products",
-        "2. Product Specs",
-        "3. Cart Review",
-        "4. Customer Details",
-        "5. Payment",
-        "6. Bill Receipt"
-    };
+    const QStringList stepNames = {"Scan", "Specification", "Cart", "Customer", "Payment", "Receipt"};
 
     for (int i = 0; i < stepNames.size(); ++i) {
         QPushButton *btn = new QPushButton(stepNames[i], stepperFrame);
         btn->setCursor(Qt::PointingHandCursor);
-        btn->setMinimumHeight(38);
+        btn->setMinimumHeight(34);
         btn->setStyleSheet(
-            "QPushButton { font-weight: 600; font-size: 12px; border-radius: 6px; padding: 0px 12px; }");
+            "QPushButton { font-weight: 600; font-size: 11px; border-radius: 6px; padding: 0px 7px; }");
         connect(btn, &QPushButton::clicked, this, [this, i] { goToStep(i); });
         m_stepButtons.append(btn);
         stepLay->addWidget(btn, 1);
@@ -106,6 +339,7 @@ void OrderPage::buildUi()
 
     root->addWidget(m_stack, 1);
 
+    refreshCartTable();
     goToStep(0);
 }
 
@@ -119,416 +353,371 @@ QWidget *OrderPage::buildScanStep()
     mainRow->setContentsMargins(0, 0, 0, 0);
     mainRow->setSpacing(16);
 
-    // ── Left: Product Information Card (shown after scanning) ────────
     QWidget *leftCol = new QWidget;
     QVBoxLayout *leftLay = new QVBoxLayout(leftCol);
     leftLay->setContentsMargins(0, 0, 0, 0);
     leftLay->setSpacing(12);
 
-    // Hidden barcode/qty inputs (still needed for functional logic)
-    m_barcodeEdit = new QLineEdit;
-    m_barcodeEdit->setPlaceholderText("6-digit Barcode (e.g. 100001)");
-    m_barcodeEdit->setMaxLength(6);
-    m_barcodeEdit->setObjectName("numberInput");
-    m_barcodeEdit->setValidator(
-        new QRegularExpressionValidator(QRegularExpression("[0-9]{0,6}"), m_barcodeEdit));
-    m_barcodeEdit->setVisible(false);
+    // 1) Empty state placeholder card shown when nothing has been added or scanned yet
+    m_emptyPlaceholderCard = new QFrame;
+    m_emptyPlaceholderCard->setObjectName("panel");
+    m_emptyPlaceholderCard->setStyleSheet(
+        "QFrame#panel { background-color: #0f172a; border: 2px dashed #1e293b; border-radius: 12px; }");
+    QVBoxLayout *emptyLay = new QVBoxLayout(m_emptyPlaceholderCard);
+    emptyLay->setContentsMargins(20, 36, 20, 36);
+    emptyLay->setSpacing(12);
+    emptyLay->setAlignment(Qt::AlignCenter);
 
-    m_qtyEdit = new QLineEdit("1");
-    m_qtyEdit->setMaxLength(4);
-    m_qtyEdit->setFixedWidth(90);
-    m_qtyEdit->setObjectName("numberInput");
-    m_qtyEdit->setPlaceholderText("Qty");
-    m_qtyEdit->setValidator(
-        new QRegularExpressionValidator(QRegularExpression("[1-9][0-9]{0,3}"), m_qtyEdit));
-    m_qtyEdit->setVisible(false);
+    QLabel *emptyIcon = new QLabel(QString::fromUtf8("\U0001F6D2")); // Cart icon
+    emptyIcon->setAlignment(Qt::AlignCenter);
+    emptyIcon->setStyleSheet("font-size: 40px; background: transparent; color: #38bdf8;");
+    emptyLay->addWidget(emptyIcon);
 
-    m_addItemBtn = new QPushButton("  Add Item");
-    m_addItemBtn->setObjectName("primaryButton");
-    m_addItemBtn->setMinimumHeight(44);
-    m_addItemBtn->setCursor(Qt::PointingHandCursor);
-    m_addItemBtn->setVisible(false);
+    QLabel *emptyTitle = new QLabel("No Product Scanned Yet");
+    emptyTitle->setAlignment(Qt::AlignCenter);
+    emptyTitle->setStyleSheet("font-size: 16px; font-weight: bold; color: #38bdf8; background: transparent;");
+    emptyLay->addWidget(emptyTitle);
 
-    leftLay->addWidget(m_barcodeEdit);
-    leftLay->addWidget(m_qtyEdit);
-    leftLay->addWidget(m_addItemBtn);
+    QLabel *emptySub = new QLabel(
+        "Scan a barcode with the camera, type a barcode above and click OK, or use Product Lookup to view item attributes here.");
+    emptySub->setAlignment(Qt::AlignCenter);
+    emptySub->setWordWrap(true);
+    emptySub->setStyleSheet("font-size: 13px; color: #94a3b8; background: transparent;");
+    emptyLay->addWidget(emptySub);
 
-    connect(m_addItemBtn, &QPushButton::clicked, this, &OrderPage::addItemToCart);
-    connect(m_barcodeEdit, &QLineEdit::returnPressed, this, &OrderPage::addItemToCart);
+    QPushButton *emptyCartBtn = new QPushButton("View Cart \u2192");
+    emptyCartBtn->setObjectName("secondaryButton");
+    emptyCartBtn->setStyleSheet("font-weight: bold; padding: 6px 16px; margin-top: 10px;");
+    connect(emptyCartBtn, &QPushButton::clicked, this, [this] {
+        if (m_cart.isEmpty()) {
+            emit statusMessage("Cart is empty. Scan or enter a product first.", false);
+            return;
+        }
+        goToStep(2);
+    });
+    emptyLay->addWidget(emptyCartBtn, 0, Qt::AlignCenter);
 
-    // Product Information Card – initially hidden (shown after scanning)
+    leftLay->addWidget(m_emptyPlaceholderCard);
+
+    // 2) Product information card shown after detection or barcode entry
     m_lastScannedCard = new QFrame;
     m_lastScannedCard->setObjectName("panel");
     m_lastScannedCard->setStyleSheet(
-        "QFrame#panel { background-color: #172133; border: 1px solid #26344d; border-radius: 12px; }");
-    QVBoxLayout *scannedLay = new QVBoxLayout(m_lastScannedCard);
-    scannedLay->setContentsMargins(18, 14, 18, 16);
-    scannedLay->setSpacing(8);
+        "QFrame#panel { background-color: #0f172a; border: 1px solid #1e293b; border-radius: 12px; }");
+    m_lastScannedCard->setVisible(false); // Initially empty / hidden!
+
+    QVBoxLayout *cardLay = new QVBoxLayout(m_lastScannedCard);
+    cardLay->setContentsMargins(16, 16, 16, 16);
+    cardLay->setSpacing(10);
 
     QLabel *cardTitle = new QLabel("Product Information");
-    cardTitle->setObjectName("pageTitle");
-    QFont tFont = cardTitle->font();
-    tFont.setPointSize(15);
-    tFont.setBold(true);
-    cardTitle->setFont(tFont);
-    scannedLay->addWidget(cardTitle);
+    cardTitle->setStyleSheet("font-size: 15px; font-weight: bold; color: #38bdf8;");
+    cardLay->addWidget(cardTitle);
 
-    // Product Name (prominent display)
-    m_scannedNameLbl = new QLabel("—");
-    QFont fn = m_scannedNameLbl->font();
-    fn.setPointSize(16);
-    fn.setBold(true);
-    m_scannedNameLbl->setFont(fn);
-    m_scannedNameLbl->setStyleSheet("color: #38bdf8;");
-    m_scannedNameLbl->setWordWrap(true);
-    scannedLay->addWidget(m_scannedNameLbl);
+    m_productLookupStatusLbl = new QLabel("Scan or type a barcode to show product details here.");
+    m_productLookupStatusLbl->setWordWrap(true);
+    m_productLookupStatusLbl->setStyleSheet("font-size: 12px; color: #94a3b8; padding: 2px 0;");
+    cardLay->addWidget(m_productLookupStatusLbl);
 
-    // Divider
-    QFrame *cardDiv = new QFrame;
-    cardDiv->setObjectName("divider");
-    cardDiv->setFixedHeight(1);
-    scannedLay->addWidget(cardDiv);
+    QGridLayout *grid = new QGridLayout;
+    grid->setSpacing(7);
 
-    // Grid displaying ALL information stored in Product.txt for this barcode item
-    QGridLayout *infoGrid = new QGridLayout;
-    infoGrid->setHorizontalSpacing(14);
-    infoGrid->setVerticalSpacing(5);
-    infoGrid->setContentsMargins(2, 4, 2, 4);
-
-    auto addInfoRow = [infoGrid](int row, const QString &label, QLabel *&valLbl) {
-        QLabel *lbl = new QLabel(label);
-        lbl->setStyleSheet("color: #94a3b8; font-weight: 600; font-size: 12px;");
+    auto addRow = [&](int row, const QString &label, QLabel *&valLbl, const QString &valColor = "#f8fafc", bool bold = true) {
+        QLabel *l = new QLabel(label);
+        l->setStyleSheet("font-size: 13px; font-weight: 500; color: #94a3b8; background: transparent;");
         valLbl = new QLabel("—");
-        valLbl->setStyleSheet("color: #f1f5f9; font-weight: 500; font-size: 12px;");
-        valLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        infoGrid->addWidget(lbl, row, 0);
-        infoGrid->addWidget(valLbl, row, 1);
+        valLbl->setStyleSheet(QString("font-weight: %1; font-size: 13px; color: %2; background: transparent;")
+                                 .arg(bold ? "bold" : "600").arg(valColor));
+        grid->addWidget(l, row, 0);
+        grid->addWidget(valLbl, row, 1);
     };
 
-    addInfoRow(0, "Product ID:",        m_scannedIdLbl);
-    addInfoRow(1, "Barcode:",           m_scannedBarcodeLbl);
-    addInfoRow(2, "Acronym:",           m_scannedAcronymLbl);
-    addInfoRow(3, "Unit Price:",        m_scannedPriceLbl);
-    addInfoRow(4, "Tax Amount:",        m_scannedTaxLbl);
-    addInfoRow(5, "Discount / Unit:",   m_scannedDiscountLbl);
-    addInfoRow(6, "Measurement Unit:", m_scannedUnitLbl);
-    addInfoRow(7, "Available Stock:",   m_scannedStockLbl);
-    addInfoRow(8, "Barcode File Path:", m_scannedPathLbl);
+    addRow(0, "Name:", m_scannedNameLbl, "#38bdf8", true);            // Cyan, bold
+    addRow(1, "Product ID:", m_scannedIdLbl, "#f8fafc", true);        // Crisp white
+    addRow(2, "Barcode:", m_scannedBarcodeLbl, "#38bdf8", true);      // Cyan, bold
+    addRow(3, "Acronym:", m_scannedAcronymLbl, "#f8fafc", true);      // Crisp white
+    addRow(4, "Unit Price:", m_scannedPriceLbl, "#10b981", true);     // Emerald green
+    addRow(5, "Tax / Unit:", m_scannedTaxLbl, "#f8fafc", true);
+    addRow(6, "Discount / Unit:", m_scannedDiscountLbl, "#f59e0b", true); // Amber
+    addRow(7, "Unit Type:", m_scannedUnitLbl, "#f8fafc", true);
+    addRow(8, "In Stock:", m_scannedStockLbl, "#f8fafc", true);
+    addRow(9, "Barcode Path:", m_scannedPathLbl, "#94a3b8", false);
+    addRow(10, "Added This Scan:", m_scannedAddedQtyLbl, "#38bdf8", true);
 
-    scannedLay->addLayout(infoGrid);
+    cardLay->addLayout(grid);
 
-    // Blue Inspect Full Specification button
-    m_inspectFromScanBtn = new QPushButton("  Inspect Full Specification  \u2192");
-    m_inspectFromScanBtn->setMinimumHeight(40);
-    m_inspectFromScanBtn->setCursor(Qt::PointingHandCursor);
-    m_inspectFromScanBtn->setStyleSheet(
-        "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: 700; "
-        "font-size: 13px; border-radius: 8px; padding: 8px 20px; border: none; } "
-        "QPushButton:hover { background-color: #1d4ed8; } "
-        "QPushButton:pressed { background-color: #1e40af; }");
-    connect(m_inspectFromScanBtn, &QPushButton::clicked, this, [this] {
-        if (m_hasScannedProduct) {
-            goToStep(1);
-            const auto &products = m_productRepo->all();
-            for (int i = 0; i < products.size(); ++i) {
-                if (products[i].barcode == m_lastScannedProduct.barcode) {
-                    m_descProductCombo->setCurrentIndex(i);
-                    break;
-                }
-            }
-        } else {
-            goToStep(1);
+    QHBoxLayout *cardBtnRow = new QHBoxLayout;
+    QPushButton *removeBtn = new QPushButton("Remove Product");
+    removeBtn->setStyleSheet("background-color: #ef4444; color: white; border-radius: 4px; padding: 6px 12px; font-weight: bold;");
+    connect(removeBtn, &QPushButton::clicked, this, &OrderPage::removeLastScannedItem);
+    cardBtnRow->addWidget(removeBtn);
+
+    QPushButton *addMoreBtn = new QPushButton("+ Add More Items");
+    addMoreBtn->setObjectName("secondaryButton");
+    addMoreBtn->setStyleSheet("font-weight: bold; padding: 6px 12px;");
+    connect(addMoreBtn, &QPushButton::clicked, this, [this] {
+        if (m_fastBarcodeInput && !m_fastBarcodeInput->text().trimmed().isEmpty()) {
+            submitFastBarcodeIfPresent();
+        }
+        if (m_cameraWidget) m_cameraWidget->restartCamera();
+        m_productLookupStatusLbl->setText("Camera restarted. Aim viewfinder at next barcode...");
+        m_productLookupStatusLbl->setStyleSheet("color: #38bdf8; font-size: 12px; font-weight: 600; padding: 2px 0;");
+        if (m_fastBarcodeInput) {
+            m_fastBarcodeInput->setFocus();
+            m_fastBarcodeInput->selectAll();
         }
     });
-    scannedLay->addWidget(m_inspectFromScanBtn, 0, Qt::AlignLeft);
+    cardBtnRow->addWidget(addMoreBtn, 1);
 
-    // Initially hide the entire card (when not scanning then display empty)
-    m_lastScannedCard->setVisible(false);
+    QPushButton *nextCartBtn = new QPushButton("Next: Cart Review \u2192");
+    nextCartBtn->setObjectName("primaryButton");
+    nextCartBtn->setStyleSheet("font-weight: bold; padding: 6px 12px;");
+    connect(nextCartBtn, &QPushButton::clicked, this, [this] {
+        if (m_fastBarcodeInput && !m_fastBarcodeInput->text().trimmed().isEmpty()) {
+            submitFastBarcodeIfPresent();
+        }
+        if (m_cart.isEmpty()) {
+            emit statusMessage("Scan or add a product before opening the cart.", false);
+            QMessageBox::information(this, "Cart Empty", "Please scan or enter at least one product before proceeding to the cart.");
+            return;
+        }
+        goToStep(2);
+    });
+    cardBtnRow->addWidget(nextCartBtn, 1);
 
+    cardLay->addLayout(cardBtnRow);
     leftLay->addWidget(m_lastScannedCard);
     leftLay->addStretch();
 
-    // Next action (jumps over the specification step, so the target is named)
-    QHBoxLayout *navRow = new QHBoxLayout;
-    QPushButton *toCartBtn = new QPushButton("Next: Cart  \u2192");
-    toCartBtn->setObjectName("primaryButton");
-    toCartBtn->setMinimumHeight(44);
-    toCartBtn->setCursor(Qt::PointingHandCursor);
-    connect(toCartBtn, &QPushButton::clicked, this, [this] { goToStep(2); });
-    navRow->addWidget(toCartBtn);
-    leftLay->addLayout(navRow);
-
-    mainRow->addWidget(leftCol, 3);
-
-    // ── Right: Live Camera Widget ─────────────────────────────
+    // Right Column: Camera Widget
     QWidget *rightCol = new QWidget;
     QVBoxLayout *rightLay = new QVBoxLayout(rightCol);
     rightLay->setContentsMargins(0, 0, 0, 0);
-    rightLay->setSpacing(10);
+    rightLay->setSpacing(8);
 
-    m_cameraWidget = new CameraWidget(rightCol);
+    m_cameraWidget = new CameraWidget(this);
+    connect(m_cameraWidget, &CameraWidget::barcodeDetected, this, &OrderPage::onBarcodeScanned);
     rightLay->addWidget(m_cameraWidget, 1);
 
-    connect(m_cameraWidget, &CameraWidget::barcodeDetected,
-            this, &OrderPage::onBarcodeScanned);
-    connect(m_cameraWidget, &CameraWidget::cancelDetected,
-            this, &OrderPage::removeLastScannedItem);
-    connect(m_cameraWidget, &CameraWidget::cameraError,
-            this, [this](const QString &msg) {
-                emit statusMessage(msg, false);
-            });
+    mainRow->addWidget(leftCol, 1);
+    mainRow->addWidget(rightCol, 1);
 
-    mainRow->addWidget(rightCol, 3);
     return page;
 }
 
 // ─────────────────────────────────────────────────────────────
-//  STEP 1 : PRODUCT DESCRIPTION (SPECIFICATIONS INSPECTOR)
+//  STEP 1 : PRODUCT SPECIFICATIONS INSPECTOR
 // ─────────────────────────────────────────────────────────────
 QWidget *OrderPage::buildDescriptionStep()
 {
     QWidget *page = new QWidget;
     QVBoxLayout *lay = new QVBoxLayout(page);
-    lay->setContentsMargins(0, 0, 0, 0);
-    lay->setSpacing(14);
+    lay->setSpacing(12);
 
-    QLabel *title = new QLabel("Product Description");
+    QHBoxLayout *topLay = new QHBoxLayout;
+    QLabel *title = new QLabel("Product Specification Inspector");
     title->setObjectName("pageTitle");
-    lay->addWidget(title);
+    topLay->addWidget(title);
+    topLay->addStretch();
+    lay->addLayout(topLay);
 
-    // Lookup row
-    QFrame *searchFrame = new QFrame;
-    searchFrame->setObjectName("panel");
-    QHBoxLayout *searchLay = new QHBoxLayout(searchFrame);
-    searchLay->setContentsMargins(14, 10, 14, 10);
-    searchLay->setSpacing(10);
-
-    QLabel *comboLbl = new QLabel("Select Product Specification:");
-    comboLbl->setObjectName("pageSubtitle");
-    searchLay->addWidget(comboLbl);
-
+    QHBoxLayout *selLay = new QHBoxLayout;
+    QLabel *selLbl = new QLabel("Select Product:");
     m_descProductCombo = new QComboBox;
     m_descProductCombo->setMinimumHeight(38);
-    searchLay->addWidget(m_descProductCombo, 1);
-    lay->addWidget(searchFrame);
-
     connect(m_descProductCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &OrderPage::onProductSelectedInInspector);
+    selLay->addWidget(selLbl);
+    selLay->addWidget(m_descProductCombo, 1);
+    lay->addLayout(selLay);
 
-    // Specifications Grid / Table
-    m_descSpecsTable = new QTableWidget(10, 2, this);
-    m_descSpecsTable->setHorizontalHeaderLabels({"Specification Field", "Specification Value"});
-    m_descSpecsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_descSpecsTable = new QTableWidget(9, 2, this);
+    m_descSpecsTable->setHorizontalHeaderLabels({"Attribute", "Value"});
     m_descSpecsTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_descSpecsTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_descSpecsTable->setAlternatingRowColors(true);
-    m_descSpecsTable->verticalHeader()->setVisible(false);
     lay->addWidget(m_descSpecsTable, 1);
 
-    // Bottom Navigation Row
-    QHBoxLayout *navRow = new QHBoxLayout;
-    QPushButton *backBtn = new QPushButton("\u2190 Back");
-    backBtn->setObjectName("secondaryButton");
+    QHBoxLayout *botLay = new QHBoxLayout;
+    QPushButton *backBtn = new QPushButton("\u2190 Back to Scan");
     backBtn->setMinimumHeight(44);
     backBtn->setCursor(Qt::PointingHandCursor);
-    connect(backBtn, &QPushButton::clicked, this, [this] { goToStep(0); });
-
-    QPushButton *toCartBtn = new QPushButton("Next  \u2192");
-    toCartBtn->setObjectName("primaryButton");
-    toCartBtn->setMinimumHeight(44);
-    toCartBtn->setCursor(Qt::PointingHandCursor);
-    connect(toCartBtn, &QPushButton::clicked, this, [this] { goToStep(2); });
-
-    navRow->addWidget(backBtn);
-    navRow->addStretch();
-    navRow->addWidget(toCartBtn);
-    lay->addLayout(navRow);
+    backBtn->setStyleSheet(
+        "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: bold; font-size: 13px; "
+        "border-radius: 6px; padding: 0 20px; border: 1px solid #60a5fa; } "
+        "QPushButton:hover { background-color: #1d4ed8; } QPushButton:pressed { background-color: #1e40af; }");
+    connect(backBtn, &QPushButton::clicked, this, [this]{ goToStep(0); });
+    QPushButton *cartBtn = new QPushButton("View Cart \u2192");
+    cartBtn->setObjectName("primaryButton");
+    cartBtn->setMinimumHeight(44);
+    connect(cartBtn, &QPushButton::clicked, this, [this]{ goToStep(2); });
+    botLay->addWidget(backBtn);
+    botLay->addStretch();
+    botLay->addWidget(cartBtn);
+    lay->addLayout(botLay);
 
     return page;
 }
 
-void OrderPage::onProductSelectedInInspector(int comboIndex)
-{
-    if (comboIndex < 0 || comboIndex >= m_productRepo->count())
-        return;
-    const auto &products = m_productRepo->all();
-    if (comboIndex < products.size())
-        displayProductInInspector(products[comboIndex]);
-}
-
-void OrderPage::displayProductInInspector(const Product &p)
-{
-    const QStringList labels = {
-        "1. Product ID",
-        "2. Product Barcode",
-        "3. Product Acronym (max 8 chars)",
-        "4. Product Name",
-        "5. Measurement Unit (count/weight)",
-        "6. Unit Price (without tax)",
-        "7. Tax Amount in PKR",
-        "8. Discount per Unit",
-        "9. Available Quantity in Stock",
-        "10. Barcode Filename & Path"
-    };
-
-    const QStringList values = {
-        QString::number(p.productId),
-        p.barcode,
-        p.acronym,
-        p.name,
-        p.unit,
-        QString("PKR %1").arg(p.unitPrice, 0, 'f', 2),
-        QString("PKR %1").arg(p.tax, 0, 'f', 2),
-        QString("PKR %1").arg(p.discount, 0, 'f', 2),
-        QString("%1 %2").arg(p.availableQty).arg(p.unit == "weight" ? "kg" : "units"),
-        p.barcodeFilePath
-    };
-
-    for (int i = 0; i < 10; ++i) {
-        QTableWidgetItem *itemL = new QTableWidgetItem(labels[i]);
-        itemL->setFont(QFont("Segoe UI", 10, QFont::Bold));
-        m_descSpecsTable->setItem(i, 0, itemL);
-
-        QTableWidgetItem *itemV = new QTableWidgetItem(values[i]);
-        itemV->setFont(QFont("Segoe UI", 10));
-        m_descSpecsTable->setItem(i, 1, itemV);
-    }
-}
-
 // ─────────────────────────────────────────────────────────────
-//  STEP 2 : CART & ORDER MANAGEMENT
+//  STEP 2 : CART REVIEW & QUANTITIES
 // ─────────────────────────────────────────────────────────────
 QWidget *OrderPage::buildCartStep()
 {
+    // Outer page widget — this is what gets added to the stack
     QWidget *page = new QWidget;
-    QVBoxLayout *lay = new QVBoxLayout(page);
-    lay->setContentsMargins(0, 0, 0, 0);
+    QVBoxLayout *outerLay = new QVBoxLayout(page);
+    outerLay->setContentsMargins(0, 0, 0, 0);
+    outerLay->setSpacing(0);
+
+    // Scroll area wraps all cart content so many items don't overlap the buttons
+    QScrollArea *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+
+    QWidget *inner = new QWidget;
+    QVBoxLayout *lay = new QVBoxLayout(inner);
     lay->setSpacing(12);
+    lay->setContentsMargins(4, 4, 4, 4);
+    scroll->setWidget(inner);
+    outerLay->addWidget(scroll, 1);
 
-    QHBoxLayout *headRow = new QHBoxLayout;
-    QVBoxLayout *headText = new QVBoxLayout;
-    QLabel *title = new QLabel("Cart & Order Management");
+    QHBoxLayout *topLay = new QHBoxLayout;
+    QLabel *title = new QLabel("Shopping Cart Review");
     title->setObjectName("pageTitle");
-    headText->addWidget(title);
+    topLay->addWidget(title);
+    topLay->addStretch();
 
-    headRow->addLayout(headText);
-
-    headRow->addStretch();
     m_cartItemsCountLbl = new QLabel("Total Items: 0");
-    m_cartItemsCountLbl->setObjectName("sectionTitle");
-    headRow->addWidget(m_cartItemsCountLbl);
-    lay->addLayout(headRow);
+    m_cartItemsCountLbl->setStyleSheet("font-weight: bold; color: #38bdf8; font-size: 13px;");
+    topLay->addWidget(m_cartItemsCountLbl);
+    lay->addLayout(topLay);
 
-    // Cart Table
     m_cartTable = new QTableWidget(0, 8, this);
-    m_cartTable->setHorizontalHeaderLabels({
-        "#", "Barcode", "Acronym", "Product Name", "Unit Price", "Discount/u", "Qty", "Line Total"
-    });
-    m_cartTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    m_cartTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    m_cartTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_cartTable->setHorizontalHeaderLabels({"#", "Barcode", "Acronym", "Product Name", "Unit Price", "Disc/u", "Qty", "Total (PKR)"});
     m_cartTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_cartTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_cartTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_cartTable->setAlternatingRowColors(true);
     m_cartTable->verticalHeader()->setVisible(false);
+    m_cartTable->setShowGrid(false);
+    m_cartTable->setStyleSheet(
+        "QTableWidget { background: palette(base); color: palette(text); border: 1px solid palette(mid); "
+        "alternate-background-color: palette(alternate-base); selection-background-color: #2563a6; selection-color: #ffffff; }"
+        "QTableWidget::item { padding: 8px 6px; border-bottom: 1px solid palette(mid); }"
+        "QHeaderView::section { background: palette(alternate-base); color: palette(text); "
+        "padding: 10px 6px; border: 0; border-bottom: 2px solid palette(mid); font-weight: 700; }");
+    m_cartTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_cartTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    m_cartTable->setMinimumHeight(230);
     lay->addWidget(m_cartTable, 1);
 
-    // Controls Row: Modify Cart
-    QHBoxLayout *ctrlRow = new QHBoxLayout;
-    ctrlRow->setSpacing(8);
-
-    m_increaseQtyBtn = new QPushButton("  + Qty");
-    m_increaseQtyBtn->setObjectName("secondaryButton");
-    m_increaseQtyBtn->setMinimumHeight(40);
+    // Quantity Adjustment & Action Row
+    QHBoxLayout *btnRow = new QHBoxLayout;
+    m_increaseQtyBtn = new QPushButton("+ Increase Qty");
+    m_increaseQtyBtn->setMinimumHeight(38);
     m_increaseQtyBtn->setCursor(Qt::PointingHandCursor);
+    m_increaseQtyBtn->setStyleSheet(
+        "QPushButton { background-color: #10b981; color: #ffffff; font-weight: bold; font-size: 13px; "
+        "border-radius: 6px; padding: 0 16px; border: 1px solid #34d399; } "
+        "QPushButton:hover { background-color: #059669; } QPushButton:pressed { background-color: #047857; }");
     connect(m_increaseQtyBtn, &QPushButton::clicked, this, &OrderPage::increaseSelectedItemQty);
 
-    m_decreaseQtyBtn = new QPushButton("  - Qty");
-    m_decreaseQtyBtn->setObjectName("secondaryButton");
-    m_decreaseQtyBtn->setMinimumHeight(40);
+    m_decreaseQtyBtn = new QPushButton("- Decrease Qty");
+    m_decreaseQtyBtn->setMinimumHeight(38);
     m_decreaseQtyBtn->setCursor(Qt::PointingHandCursor);
+    m_decreaseQtyBtn->setStyleSheet(
+        "QPushButton { background-color: #0284c7; color: #ffffff; font-weight: bold; font-size: 13px; "
+        "border-radius: 6px; padding: 0 16px; border: 1px solid #38bdf8; } "
+        "QPushButton:hover { background-color: #0369a1; } QPushButton:pressed { background-color: #075985; }");
     connect(m_decreaseQtyBtn, &QPushButton::clicked, this, &OrderPage::decreaseSelectedItemQty);
 
-    m_cartInspectBtn = new QPushButton("  View Description");
-    m_cartInspectBtn->setObjectName("secondaryButton");
-    m_cartInspectBtn->setMinimumHeight(40);
-    m_cartInspectBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_cartInspectBtn, &QPushButton::clicked, this, &OrderPage::showDescriptionForSelected);
+    QPushButton *removeCartItemBtn = new QPushButton("Remove Selected");
+    removeCartItemBtn->setMinimumHeight(38);
+    removeCartItemBtn->setCursor(Qt::PointingHandCursor);
+    removeCartItemBtn->setStyleSheet(
+        "QPushButton { background-color: #ef4444; color: #ffffff; font-weight: bold; font-size: 13px; "
+        "border-radius: 6px; padding: 0 16px; border: 1px solid #fca5a5; } "
+        "QPushButton:hover { background-color: #dc2626; } QPushButton:pressed { background-color: #b91c1c; }");
+    connect(removeCartItemBtn, &QPushButton::clicked, this, &OrderPage::removeSelectedFromCart);
 
-    m_clearBtn = new QPushButton("  Clear Order");
-    m_clearBtn->setObjectName("dangerButton");
-    m_clearBtn->setMinimumHeight(40);
+    m_clearBtn = new QPushButton("Clear Entire Order");
+    m_clearBtn->setMinimumHeight(38);
     m_clearBtn->setCursor(Qt::PointingHandCursor);
+    m_clearBtn->setStyleSheet(
+        "QPushButton { background-color: #ef4444; color: #ffffff; font-weight: bold; font-size: 13px; "
+        "border-radius: 6px; padding: 0 16px; border: 1px solid #fca5a5; } "
+        "QPushButton:hover { background-color: #dc2626; } QPushButton:pressed { background-color: #b91c1c; }");
     connect(m_clearBtn, &QPushButton::clicked, this, &OrderPage::clearCart);
 
-    ctrlRow->addWidget(m_increaseQtyBtn);
-    ctrlRow->addWidget(m_decreaseQtyBtn);
-    ctrlRow->addWidget(m_cartInspectBtn);
-    ctrlRow->addStretch();
-    ctrlRow->addWidget(m_clearBtn);
-    lay->addLayout(ctrlRow);
+    btnRow->addWidget(m_increaseQtyBtn);
+    btnRow->addWidget(m_decreaseQtyBtn);
+    btnRow->addWidget(removeCartItemBtn);
+    btnRow->addWidget(m_clearBtn);
+    btnRow->addStretch();
+    lay->addLayout(btnRow);
 
-    // Financial Totals Summary Panel
-    QFrame *totFrame = new QFrame;
-    totFrame->setObjectName("panel");
-    QGridLayout *g = new QGridLayout(totFrame);
-    g->setContentsMargins(18, 12, 18, 12);
-    g->setHorizontalSpacing(24);
-    g->setVerticalSpacing(6);
+    // Financial Breakdown Summary Card
+    QFrame *breakdown = new QFrame;
+    breakdown->setObjectName("panel");
+    QGridLayout *bGrid = new QGridLayout(breakdown);
+    bGrid->setContentsMargins(18, 14, 18, 14);
+    bGrid->setHorizontalSpacing(16);
+    bGrid->setVerticalSpacing(10);
 
-    auto makeTotLbl = [](const QString &txt) {
+    auto makeLbl = [](const QString &txt, QLabel *&valLbl, const QString &col = "#f1f5f9", bool bold = false) {
         QLabel *l = new QLabel(txt);
-        l->setObjectName("pageSubtitle");
+        l->setStyleSheet("font-size: 13px; font-weight: 600;");
+        l->setMinimumHeight(28);
+        l->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+        valLbl = new QLabel("PKR 0.00");
+        valLbl->setMinimumHeight(28);
+        valLbl->setAlignment(Qt::AlignVCenter | Qt::AlignRight);
+        valLbl->setStyleSheet(QString("font-size: %1; font-weight: %2;")
+            .arg(bold ? "17px" : "13px").arg(bold ? "bold" : "600"));
+        Q_UNUSED(col);
         return l;
     };
 
-    m_cartSubtotalLbl = new QLabel("PKR 0.00");
-    m_cartSubtotalLbl->setObjectName("sectionTitle");
+    bGrid->addWidget(makeLbl("Gross Subtotal:", m_cartSubtotalLbl), 0, 0);
+    bGrid->addWidget(m_cartSubtotalLbl, 0, 1);
 
-    m_cartDiscountLbl = new QLabel("PKR 0.00");
-    m_cartDiscountLbl->setObjectName("sectionTitle");
+    bGrid->addWidget(makeLbl("Product Discounts:", m_cartDiscountLbl, "#d97706"), 0, 2);
+    bGrid->addWidget(m_cartDiscountLbl, 0, 3);
 
-    m_cartTaxLbl = new QLabel("PKR 0.00");
-    m_cartTaxLbl->setObjectName("sectionTitle");
+    bGrid->addWidget(makeLbl("Seasonal Discount:", m_cartSeasonalDiscLbl, "#059669"), 1, 0);
+    bGrid->addWidget(m_cartSeasonalDiscLbl, 1, 1);
 
-    m_cartTotalPayableLbl = new QLabel("PKR 0.00");
-    m_cartTotalPayableLbl->setObjectName("sectionTitle");
-    QFont tf = m_cartTotalPayableLbl->font();
-    tf.setPointSize(16);
-    tf.setBold(true);
-    m_cartTotalPayableLbl->setFont(tf);
-    m_cartTotalPayableLbl->setStyleSheet("color: #38bdf8;");
+    bGrid->addWidget(makeLbl("Special Discount:", m_cartSpecialDiscLbl, "#059669"), 1, 2);
+    bGrid->addWidget(m_cartSpecialDiscLbl, 1, 3);
 
-    g->addWidget(makeTotLbl("Subtotal (without tax):"), 0, 0);
-    g->addWidget(m_cartSubtotalLbl, 0, 1);
-    g->addWidget(makeTotLbl("Total Tax:"), 0, 2);
-    g->addWidget(m_cartTaxLbl, 0, 3);
+    bGrid->addWidget(makeLbl("Total Tax:", m_cartTaxLbl, "#6366f1"), 2, 0);
+    bGrid->addWidget(m_cartTaxLbl, 2, 1);
 
-    g->addWidget(makeTotLbl("Total Discount:"), 1, 0);
-    g->addWidget(m_cartDiscountLbl, 1, 1);
-    g->addWidget(makeTotLbl("NET TOTAL PAYABLE:"), 1, 2);
-    g->addWidget(m_cartTotalPayableLbl, 1, 3);
+    bGrid->addWidget(makeLbl("TOTAL PAYABLE:", m_cartTotalPayableLbl, "#38bdf8", true), 2, 2);
+    bGrid->addWidget(m_cartTotalPayableLbl, 2, 3);
 
-    lay->addWidget(totFrame);
+    lay->addWidget(breakdown);
 
-    // Bottom Navigation
+    // Stepper Navigation
     QHBoxLayout *navRow = new QHBoxLayout;
-    QPushButton *backBtn = new QPushButton("\u2190 Back: Scanning");
-    backBtn->setObjectName("secondaryButton");
+    QPushButton *backBtn = new QPushButton("\u2190 Add More Items");
     backBtn->setMinimumHeight(44);
     backBtn->setCursor(Qt::PointingHandCursor);
-    connect(backBtn, &QPushButton::clicked, this, [this] { goToStep(0); });
+    backBtn->setStyleSheet(
+        "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: bold; font-size: 13px; "
+        "border-radius: 6px; padding: 0 20px; border: 1px solid #60a5fa; } "
+        "QPushButton:hover { background-color: #1d4ed8; } QPushButton:pressed { background-color: #1e40af; }");
+    connect(backBtn, &QPushButton::clicked, this, [this]{
+        goToStep(0);
+        if (m_cameraWidget) m_cameraWidget->restartCamera();
+    });
 
-    QPushButton *nextBtn = new QPushButton("Next  \u2192");
+    QPushButton *nextBtn = new QPushButton("Proceed to Customer Info \u2192");
     nextBtn->setObjectName("primaryButton");
     nextBtn->setMinimumHeight(44);
-    nextBtn->setCursor(Qt::PointingHandCursor);
-    connect(nextBtn, &QPushButton::clicked, this, [this] {
-        if (m_cart.isEmpty()) {
-            QMessageBox::warning(this, "Empty Cart", "Please add at least one product to the order first.");
-            return;
-        }
-        goToStep(3);
-    });
+    connect(nextBtn, &QPushButton::clicked, this, [this]{ goToStep(3); });
 
     navRow->addWidget(backBtn);
     navRow->addStretch();
@@ -545,78 +734,65 @@ QWidget *OrderPage::buildCustomerStep()
 {
     QWidget *page = new QWidget;
     QVBoxLayout *lay = new QVBoxLayout(page);
-    lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(16);
 
-    QLabel *title = new QLabel("Customer Information");
+    QLabel *title = new QLabel("Customer Information & Order Metadata");
     title->setObjectName("pageTitle");
     lay->addWidget(title);
 
-    QFrame *formFrame = new QFrame;
-    formFrame->setObjectName("panel");
-    QFormLayout *form = new QFormLayout(formFrame);
-    form->setContentsMargins(36, 34, 36, 34);
-    form->setSpacing(24);
-    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-
-    m_customerNameEdit = new QLineEdit;
-    m_customerNameEdit->setPlaceholderText("Enter customer name");
-    m_customerNameEdit->setObjectName("compactInput");
-    m_customerNameEdit->setStyleSheet("font-size: 16px; padding: 10px 14px;");
-    m_customerNameEdit->setMinimumHeight(72);
-    m_customerNameEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-
-    m_customerContactEdit = new QLineEdit;
-    m_customerContactEdit->setPlaceholderText("Enter phone number (optional)");
-    m_customerContactEdit->setObjectName("compactInput");
-    m_customerContactEdit->setStyleSheet("font-size: 16px; padding: 10px 14px;");
-    m_customerContactEdit->setMinimumHeight(72);
-    m_customerContactEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    m_customerContactEdit->setMaxLength(11);
-    m_customerContactEdit->setValidator(
-        new QRegularExpressionValidator(QRegularExpression("[0-9]{0,11}"), m_customerContactEdit));
+    QFormLayout *form = new QFormLayout;
+    form->setSpacing(12);
 
     m_previewOrderIdLbl = new QLabel("—");
-    m_previewOrderIdLbl->setObjectName("sectionTitle");
+    m_previewOrderIdLbl->setStyleSheet("font-weight: bold; color: #38bdf8; font-size: 14px;");
+    form->addRow("Order ID:", m_previewOrderIdLbl);
 
     m_previewOrderDateLbl = new QLabel("—");
-    m_previewOrderDateLbl->setObjectName("pageSubtitle");
+    m_previewOrderDateLbl->setStyleSheet("color: #94a3b8; font-size: 13px;");
+    form->addRow("Date & Time:", m_previewOrderDateLbl);
 
-    QLabel *l1 = new QLabel("Customer Name *:");
-    l1->setObjectName("sectionTitle");
-    QLabel *l2 = new QLabel("Phone Number (optional):");
-    l2->setObjectName("pageSubtitle");
-    QLabel *l4 = new QLabel("8-digit Order ID:");
-    l4->setObjectName("pageSubtitle");
-    QLabel *l5 = new QLabel("Order Date & Time:");
-    l5->setObjectName("pageSubtitle");
+    m_customerNameEdit = new QLineEdit;
+    m_customerNameEdit->setPlaceholderText("Customer Name (letters and spaces only, must start with a letter)");
+    m_customerNameEdit->setMinimumHeight(38);
+    // Allow only letters and spaces; first character must be a letter (enforced in validateCustomerName)
+    m_customerNameEdit->setValidator(
+        new QRegularExpressionValidator(QRegularExpression("^[A-Za-z][A-Za-z ]*$"), m_customerNameEdit));
+    form->addRow("Customer Name *:", m_customerNameEdit);
 
-    form->addRow(l1, m_customerNameEdit);
-    form->addRow(l2, m_customerContactEdit);
-    form->addRow(l4, m_previewOrderIdLbl);
-    form->addRow(l5, m_previewOrderDateLbl);
+    m_customerContactEdit = new QLineEdit;
+    m_customerContactEdit->setPlaceholderText("e.g. 03001234567 or +923001234567");
+    m_customerContactEdit->setMinimumHeight(38);
+    m_customerContactEdit->setValidator(
+        new QRegularExpressionValidator(QRegularExpression("^[+]?[0-9]{0,15}$"), m_customerContactEdit));
+    form->addRow("Customer Phone Number:", m_customerContactEdit);
 
-    lay->addWidget(formFrame);
+    m_orderStatusCombo = new QComboBox;
+    m_orderStatusCombo->addItem("paid");
+    m_orderStatusCombo->addItem("in-progress");
+    m_orderStatusCombo->addItem("on-hold");
+    m_orderStatusCombo->setMinimumHeight(38);
+    form->addRow("Order Status:", m_orderStatusCombo);
 
-    // Keep the customer form spacious without displaying the extra guide panel.
+    lay->addLayout(form);
     lay->addStretch();
 
-    // Navigation
     QHBoxLayout *navRow = new QHBoxLayout;
-    QPushButton *backBtn = new QPushButton("\u2190 Back");
-    backBtn->setObjectName("secondaryButton");
+    QPushButton *backBtn = new QPushButton("\u2190 Back to Cart");
     backBtn->setMinimumHeight(44);
     backBtn->setCursor(Qt::PointingHandCursor);
-    connect(backBtn, &QPushButton::clicked, this, [this] { goToStep(2); });
+    backBtn->setStyleSheet(
+        "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: bold; font-size: 13px; "
+        "border-radius: 6px; padding: 0 20px; border: 1px solid #60a5fa; } "
+        "QPushButton:hover { background-color: #1d4ed8; } QPushButton:pressed { background-color: #1e40af; }");
+    connect(backBtn, &QPushButton::clicked, this, [this]{ goToStep(2); });
 
-    QPushButton *nextBtn = new QPushButton("Next  \u2192");
+    QPushButton *nextBtn = new QPushButton("Proceed to Payment \u2192");
     nextBtn->setObjectName("primaryButton");
     nextBtn->setMinimumHeight(44);
-    nextBtn->setCursor(Qt::PointingHandCursor);
-    connect(nextBtn, &QPushButton::clicked, this, [this] {
-        if (!validateCustomerName())
-            return;
-        goToStep(4);
+    connect(nextBtn, &QPushButton::clicked, this, [this]{
+        if (validateCustomerName(false)) {
+            goToStep(4);
+        }
     });
 
     navRow->addWidget(backBtn);
@@ -625,34 +801,6 @@ QWidget *OrderPage::buildCustomerStep()
     lay->addLayout(navRow);
 
     return page;
-}
-
-bool OrderPage::validateCustomerName(bool goToCustomerStep)
-{
-    const QString raw = m_customerNameEdit->text();
-
-    QString error;
-    if (raw.isEmpty())
-        error = "Customer name is required.";
-    else if (raw.trimmed().isEmpty())
-        error = "Customer name cannot contain only spaces.";
-    else if (!Order::isValidCustomerName(raw))
-        error = "Customer name can contain only letters and spaces.\n"
-                "Numbers and special symbols are not allowed.";
-
-    const QString phone = m_customerContactEdit->text().trimmed();
-    if (error.isEmpty() && !phone.isEmpty() &&
-        (phone.length() != 11 || !QRegularExpression("^[0-9]{11}$").match(phone).hasMatch()))
-        error = "Phone number must contain exactly 11 digits, or leave it empty.";
-
-    if (error.isEmpty())
-        return true;
-
-    if (goToCustomerStep)
-        goToStep(3);
-    QMessageBox::warning(this, "Invalid Customer Name", error);
-    m_customerNameEdit->setFocus();
-    return false;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -662,106 +810,69 @@ QWidget *OrderPage::buildPaymentStep()
 {
     QWidget *page = new QWidget;
     QVBoxLayout *lay = new QVBoxLayout(page);
-    lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(16);
 
-    QLabel *title = new QLabel("Payment Processing");
+    QLabel *title = new QLabel("Payment Processing & Checkout");
     title->setObjectName("pageTitle");
     lay->addWidget(title);
 
-    // Total Due Banner
-    QFrame *dueBanner = new QFrame;
-    dueBanner->setObjectName("panel");
-    QVBoxLayout *dueLay = new QVBoxLayout(dueBanner);
-    dueLay->setContentsMargins(18, 14, 18, 14);
+    m_payAmountDueLbl = new QLabel("Total Amount Due: PKR 0.00");
+    m_payAmountDueLbl->setStyleSheet("font-size: 20px; font-weight: bold; color: #38bdf8; padding: 10px; background-color: #1e293b; border-radius: 8px; text-align: center;");
+    lay->addWidget(m_payAmountDueLbl);
 
-    QLabel *dueTitle = new QLabel("TOTAL AMOUNT PAYABLE");
-    dueTitle->setObjectName("pageSubtitle");
-    dueLay->addWidget(dueTitle);
-
-    m_payAmountDueLbl = new QLabel("PKR 0.00");
-    m_payAmountDueLbl->setObjectName("bigNumber");
-    m_payAmountDueLbl->setAlignment(Qt::AlignCenter);
-    dueLay->addWidget(m_payAmountDueLbl);
-    lay->addWidget(dueBanner);
-
-    // Payment Form
-    QFrame *payFrame = new QFrame;
-    payFrame->setObjectName("panel");
-    QFormLayout *form = new QFormLayout(payFrame);
-    form->setContentsMargins(20, 20, 20, 20);
-    form->setSpacing(14);
+    QFormLayout *form = new QFormLayout;
+    form->setSpacing(12);
 
     m_paymentModeCombo = new QComboBox;
-    m_paymentModeCombo->addItems({"cash", "card", "wallet"});
-    m_paymentModeCombo->setMinimumHeight(40);
-
-    m_merchantCombo = new QComboBox;
-    m_merchantCombo->setMinimumHeight(40);
-
-    m_customMerchantEdit = new QLineEdit;
-    m_customMerchantEdit->setPlaceholderText("Enter custom merchant name");
-    m_customMerchantEdit->setMinimumHeight(40);
-    m_customMerchantEdit->setVisible(false);
-
-    m_amountTenderedEdit = new QLineEdit;
-    m_amountTenderedEdit->setPlaceholderText("Enter amount paid by customer");
-    m_amountTenderedEdit->setMinimumHeight(40);
-    m_amountTenderedEdit->setValidator(
-        new QRegularExpressionValidator(QRegularExpression("[0-9]*\\.?[0-9]{0,2}"), m_amountTenderedEdit));
-
-    m_changeReturnLbl = new QLabel("Change to Return: PKR 0.00");
-    m_changeReturnLbl->setObjectName("sectionTitle");
-    m_changeReturnLbl->setStyleSheet("color: #10b981; font-weight: bold;");
-
-    m_orderStatusCombo = new QComboBox;
-    m_orderStatusCombo->addItems({"paid", "in-progress", "on-hold", "archived"});
-    m_orderStatusCombo->setMinimumHeight(40);
-
-    QLabel *m1 = new QLabel("Payment Mode *:");
-    m1->setObjectName("sectionTitle");
-    QLabel *m2 = new QLabel("Payment Merchant *:");
-    m2->setObjectName("sectionTitle");
-    QLabel *m3 = new QLabel("Cash Tendered (optional):");
-    m3->setObjectName("pageSubtitle");
-    QLabel *m4 = new QLabel("Change Calculation:");
-    m4->setObjectName("pageSubtitle");
-    QLabel *m5 = new QLabel("Order Status *:");
-    m5->setObjectName("sectionTitle");
-
-    form->addRow(m1, m_paymentModeCombo);
-    form->addRow(m2, m_merchantCombo);
-    form->addRow("", m_customMerchantEdit);
-    form->addRow(m3, m_amountTenderedEdit);
-    form->addRow(m4, m_changeReturnLbl);
-    form->addRow(m5, m_orderStatusCombo);
-
-    lay->addWidget(payFrame);
-    lay->addStretch();
-
+    m_paymentModeCombo->addItem("cash");
+    m_paymentModeCombo->addItem("card");
+    m_paymentModeCombo->addItem("wallet");
+    m_paymentModeCombo->setMinimumHeight(38);
     connect(m_paymentModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &OrderPage::onPaymentModeChanged);
-    connect(m_amountTenderedEdit, &QLineEdit::textChanged,
-            this, &OrderPage::onAmountTenderedChanged);
+    form->addRow("Payment Mode:", m_paymentModeCombo);
 
-    onPaymentModeChanged(0); // Initialize as cash
+    m_merchantCombo = new QComboBox;
+    m_merchantCombo->setMinimumHeight(38);
+    form->addRow("Payment Merchant / Provider:", m_merchantCombo);
 
-    // Navigation
+    m_customMerchantEdit = new QLineEdit;
+    m_customMerchantEdit->setPlaceholderText("Specify custom merchant name");
+    m_customMerchantEdit->setVisible(false);
+    form->addRow("", m_customMerchantEdit);
+
+    m_amountTenderedEdit = new QLineEdit;
+    m_amountTenderedEdit->setPlaceholderText("Amount given by customer");
+    m_amountTenderedEdit->setMinimumHeight(38);
+    connect(m_amountTenderedEdit, &QLineEdit::textChanged, this, &OrderPage::onAmountTenderedChanged);
+    form->addRow("Cash Received (PKR):", m_amountTenderedEdit);
+
+    m_changeReturnLbl = new QLabel("Change to Return: PKR 0.00");
+    m_changeReturnLbl->setStyleSheet("font-size: 15px; font-weight: bold; color: #10b981;");
+    form->addRow("Balance Returned:", m_changeReturnLbl);
+
+    lay->addLayout(form);
+    lay->addStretch();
+
+    onPaymentModeChanged(0);
+
     QHBoxLayout *navRow = new QHBoxLayout;
-    QPushButton *backBtn = new QPushButton("\u2190 Back");
-    backBtn->setObjectName("secondaryButton");
+    QPushButton *backBtn = new QPushButton("\u2190 Back to Customer");
     backBtn->setMinimumHeight(44);
     backBtn->setCursor(Qt::PointingHandCursor);
-    connect(backBtn, &QPushButton::clicked, this, [this] { goToStep(3); });
+    backBtn->setStyleSheet(
+        "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: bold; font-size: 13px; "
+        "border-radius: 6px; padding: 0 20px; border: 1px solid #60a5fa; } "
+        "QPushButton:hover { background-color: #1d4ed8; } QPushButton:pressed { background-color: #1e40af; }");
+    connect(backBtn, &QPushButton::clicked, this, [this]{ goToStep(3); });
 
-    QPushButton *nextBtn = new QPushButton("Next  \u2192");
+    QPushButton *nextBtn = new QPushButton("Review Bill Receipt \u2192");
     nextBtn->setObjectName("primaryButton");
     nextBtn->setMinimumHeight(44);
-    nextBtn->setCursor(Qt::PointingHandCursor);
-    connect(nextBtn, &QPushButton::clicked, this, [this] {
-        if (!validateCashPayment(true))
-            return;
-        goToStep(5);
+    connect(nextBtn, &QPushButton::clicked, this, [this]{
+        if (validateCashPayment(true)) {
+            goToStep(5);
+        }
     });
 
     navRow->addWidget(backBtn);
@@ -772,138 +883,71 @@ QWidget *OrderPage::buildPaymentStep()
     return page;
 }
 
-void OrderPage::onPaymentModeChanged(int modeIndex)
-{
-    m_merchantCombo->clear();
-    const QString mode = m_paymentModeCombo->currentText();
-
-    if (mode == "cash") {
-        m_merchantCombo->addItem("-");
-        m_merchantCombo->setEnabled(false);
-        m_customMerchantEdit->setVisible(false);
-        m_amountTenderedEdit->setEnabled(true);
-    } else if (mode == "card") {
-        m_merchantCombo->setEnabled(true);
-        m_merchantCombo->addItems({"Visa", "Mastercard", "ABL", "HBL", "Meezan Bank", "Bank Alfalah", "Standard Chartered", "Other"});
-        m_customMerchantEdit->setVisible(false);
-        m_amountTenderedEdit->setEnabled(false);
-    } else if (mode == "wallet") {
-        m_merchantCombo->setEnabled(true);
-        m_merchantCombo->addItems({"JazzCash", "EasyPaisa", "SadaPay", "NayaPay", "UPaisa", "Other"});
-        m_customMerchantEdit->setVisible(false);
-        m_amountTenderedEdit->setEnabled(false);
-    }
-}
-
-void OrderPage::onAmountTenderedChanged(const QString &text)
-{
-    bool ok = false;
-    double given = text.toDouble(&ok);
-    Bill b = buildBill();
-    if (text.trimmed().isEmpty()) {
-        m_changeReturnLbl->setText("Change to Return: PKR 0.00");
-        m_changeReturnLbl->setStyleSheet("color: #10b981; font-weight: bold;");
-    } else if (ok && given >= b.totalPayable) {
-        const double change = given - b.totalPayable;
-        m_changeReturnLbl->setText(QString("Change to Return: PKR %1").arg(change, 0, 'f', 2));
-        m_changeReturnLbl->setStyleSheet("color: #10b981; font-weight: bold;");
-    } else if (ok) {
-        const double remaining = b.totalPayable - given;
-        m_changeReturnLbl->setText(QString("Amount Remaining: PKR %1").arg(remaining, 0, 'f', 2));
-        m_changeReturnLbl->setStyleSheet("color: #ef4444; font-weight: bold;");
-    } else {
-        m_changeReturnLbl->setText("Enter a valid cash amount.");
-        m_changeReturnLbl->setStyleSheet("color: #ef4444; font-weight: bold;");
-    }
-}
-
-bool OrderPage::validateCashPayment(bool showMessage)
-{
-    if (m_paymentModeCombo->currentText() != "cash" ||
-        m_amountTenderedEdit->text().trimmed().isEmpty())
-        return true;
-
-    bool ok = false;
-    const double given = m_amountTenderedEdit->text().toDouble(&ok);
-    const double total = buildBill().totalPayable;
-
-    if (ok && given >= 0.0 && given >= total)
-        return true;
-
-    if (showMessage) {
-        QMessageBox::warning(this, "Insufficient Cash",
-            QString("Cash received must be at least PKR %1.").arg(total, 0, 'f', 2));
-        m_amountTenderedEdit->setFocus();
-    }
-    return false;
-}
-
 // ─────────────────────────────────────────────────────────────
-//  STEP 5 : BILL PREVIEW & RECEIPT GENERATION
+//  STEP 5 : BILL REVIEW & PDF PRINTING
 // ─────────────────────────────────────────────────────────────
 QWidget *OrderPage::buildBillStep()
 {
     QWidget *page = new QWidget;
     QVBoxLayout *lay = new QVBoxLayout(page);
-    lay->setContentsMargins(0, 0, 0, 0);
     lay->setSpacing(12);
 
     QHBoxLayout *topRow = new QHBoxLayout;
-    QVBoxLayout *tLay = new QVBoxLayout;
-    QLabel *title = new QLabel("Bill Review");
+    QLabel *title = new QLabel("Bill & Receipt Review");
     title->setObjectName("pageTitle");
-    tLay->addWidget(title);
-    topRow->addLayout(tLay);
-
+    topRow->addWidget(title);
     topRow->addStretch();
+
     m_billStatusBadge = new QLabel("PENDING CONFIRMATION");
-    m_billStatusBadge->setObjectName("status");
+    m_billStatusBadge->setStyleSheet("padding: 6px 12px; font-weight: bold; border-radius: 6px;");
     topRow->addWidget(m_billStatusBadge);
     lay->addLayout(topRow);
 
-    // Receipt Browser Display
     m_billReceiptBrowser = new QTextBrowser(this);
-    m_billReceiptBrowser->setOpenExternalLinks(false);
     m_billReceiptBrowser->setStyleSheet(
-        "QTextBrowser { background-color: #111827; border: 1px solid #1e293b; border-radius: 10px; padding: 14px; font-family: 'Segoe UI', sans-serif; }");
+        "QTextBrowser { background-color: #ffffff; color: #1e293b; border: 1px solid #cbd5e1; "
+        "border-radius: 8px; padding: 12px; font-family: Arial, 'Segoe UI', sans-serif; }"
+        "QTextBrowser::viewport { background-color: #ffffff; }");
     lay->addWidget(m_billReceiptBrowser, 1);
 
-    // Actions & Navigation
     QHBoxLayout *actRow = new QHBoxLayout;
     actRow->setSpacing(10);
 
-    QPushButton *backBtn = new QPushButton("\u2190 Back");
-    backBtn->setObjectName("secondaryButton");
-    backBtn->setMinimumHeight(44);
+    QPushButton *backBtn = new QPushButton("\u2190 Back to Payment");
+    backBtn->setMinimumHeight(42);
     backBtn->setCursor(Qt::PointingHandCursor);
-    connect(backBtn, &QPushButton::clicked, this, [this] { goToStep(4); });
+    backBtn->setStyleSheet(
+        "QPushButton { background-color: #2563eb; color: #ffffff; font-weight: bold; font-size: 13px; "
+        "border-radius: 6px; padding: 0 20px; border: 1px solid #60a5fa; } "
+        "QPushButton:hover { background-color: #1d4ed8; } QPushButton:pressed { background-color: #1e40af; }");
+    connect(backBtn, &QPushButton::clicked, this, [this]{ goToStep(4); });
+    actRow->addWidget(backBtn);
 
-    QPushButton *dialogBtn = new QPushButton("View In Modal Receipt Dialog");
-    dialogBtn->setObjectName("secondaryButton");
-    dialogBtn->setMinimumHeight(44);
-    dialogBtn->setCursor(Qt::PointingHandCursor);
-    connect(dialogBtn, &QPushButton::clicked, this, &OrderPage::generateBill);
+    m_printPdfBtn = new QPushButton("Save as PDF");
+    m_printPdfBtn->setMinimumHeight(42);
+    m_printPdfBtn->setCursor(Qt::PointingHandCursor);
+    m_printPdfBtn->setStyleSheet(
+        "QPushButton { background-color: #10b981; color: #ffffff; font-weight: bold; font-size: 13px; "
+        "border-radius: 6px; padding: 0 20px; border: 1px solid #34d399; } "
+        "QPushButton:hover { background-color: #059669; } QPushButton:pressed { background-color: #047857; }");
+    connect(m_printPdfBtn, &QPushButton::clicked, this, &OrderPage::printPdfBill);
+    actRow->addWidget(m_printPdfBtn);
 
-    m_completeOrderBtn = new QPushButton("Confirm Order");
-    m_completeOrderBtn->setObjectName("primaryButton");
-    m_completeOrderBtn->setMinimumHeight(44);
-    m_completeOrderBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_completeOrderBtn, &QPushButton::clicked, this, &OrderPage::completeAndSaveOrder);
+    actRow->addStretch();
 
-    m_newOrderBtn = new QPushButton("+ Start New Order");
-    m_newOrderBtn->setObjectName("secondaryButton");
-    m_newOrderBtn->setMinimumHeight(44);
-    m_newOrderBtn->setCursor(Qt::PointingHandCursor);
+    m_newOrderBtn = new QPushButton("+ New Order");
+    m_newOrderBtn->setMinimumHeight(42);
     m_newOrderBtn->setEnabled(false);
     connect(m_newOrderBtn, &QPushButton::clicked, this, &OrderPage::resetNewOrder);
-
-    actRow->addWidget(backBtn);
-    actRow->addWidget(dialogBtn);
-    actRow->addStretch();
     actRow->addWidget(m_newOrderBtn);
-    actRow->addWidget(m_completeOrderBtn);
-    lay->addLayout(actRow);
 
+    m_completeOrderBtn = new QPushButton("Confirm & Save Order");
+    m_completeOrderBtn->setObjectName("primaryButton");
+    m_completeOrderBtn->setMinimumHeight(42);
+    connect(m_completeOrderBtn, &QPushButton::clicked, this, &OrderPage::completeAndSaveOrder);
+    actRow->addWidget(m_completeOrderBtn);
+
+    lay->addLayout(actRow);
     return page;
 }
 
@@ -915,7 +959,6 @@ void OrderPage::goToStep(int index)
     if (index < 0 || index >= m_stack->count())
         return;
 
-    // Leaving step 0 (scanning): stop camera to free resources
     if (m_currentStep == 0 && index != 0) {
         stopCamera();
     }
@@ -924,35 +967,19 @@ void OrderPage::goToStep(int index)
     m_stack->setCurrentIndex(index);
     updateStepIndicator();
 
+    // Show barcode bar only on Scan step (index == 0)
+    if (m_fastBarFrame) m_fastBarFrame->setVisible(index == 0);
+
     if (index == 1) {
-        // Refresh product combo in specs inspector
-        if (m_productRepo->count() == 0)
-            m_productRepo->load();
+        if (m_productRepo->count() == 0) m_productRepo->load();
         m_descProductCombo->blockSignals(true);
         m_descProductCombo->clear();
         for (const Product &p : m_productRepo->all()) {
-            m_descProductCombo->addItem(QString("%1 — %2 (Barcode: %3)")
-                                            .arg(p.acronym).arg(p.name).arg(p.barcode));
+            m_descProductCombo->addItem(QString("%1 — %2 (Barcode: %3)").arg(p.acronym).arg(p.name).arg(p.barcode));
         }
         m_descProductCombo->blockSignals(false);
-
-        // If a product was scanned, pre-select it; otherwise show the first
-        if (m_hasScannedProduct) {
-            const auto &products = m_productRepo->all();
-            bool found = false;
-            for (int i = 0; i < products.size(); ++i) {
-                if (products[i].barcode == m_lastScannedProduct.barcode) {
-                    m_descProductCombo->setCurrentIndex(i);
-                    displayProductInInspector(products[i]);
-                    found = true;
-                    break;
-                }
-            }
-            if (!found && m_productRepo->count() > 0)
-                displayProductInInspector(m_productRepo->all().first());
-        } else if (m_productRepo->count() > 0) {
+        if (m_productRepo->count() > 0)
             displayProductInInspector(m_productRepo->all().first());
-        }
     } else if (index == 2) {
         refreshCartTable();
     } else if (index == 3) {
@@ -970,8 +997,8 @@ void OrderPage::updateStepIndicator()
         QPushButton *btn = m_stepButtons[i];
         if (i == m_currentStep) {
             btn->setStyleSheet(
-                "QPushButton { background-color: #2463b5; color: #ffffff; font-weight: 700; "
-                "font-size: 12px; border-radius: 6px; padding: 0px 14px; border: 1px solid #60a5fa; }");
+                "QPushButton { background-color: #0284c7; color: #ffffff; font-weight: 700; "
+                "font-size: 12px; border-radius: 6px; padding: 0px 14px; border: 1px solid #38bdf8; }");
         } else {
             btn->setStyleSheet(
                 "QPushButton { background-color: transparent; color: #94a3b8; font-weight: 600; "
@@ -986,81 +1013,108 @@ void OrderPage::updateStepIndicator()
 // ─────────────────────────────────────────────────────────────
 void OrderPage::onBarcodeScanned(const QString &barcode)
 {
-    m_barcodeEdit->setText(barcode);
-    emit statusMessage("Barcode scanned: " + barcode, true);
+    emit statusMessage("Camera scanned: " + barcode, true);
     validateAndAddByBarcode(barcode);
 }
 
-void OrderPage::addItemToCart()
+void OrderPage::submitFastBarcodeIfPresent()
 {
-    const QString barcode = m_barcodeEdit->text().trimmed();
-    if (barcode.isEmpty()) {
-        emit statusMessage("Please enter or scan a barcode first.", false);
-        return;
-    }
+    if (!m_fastBarcodeInput) return;
+    const QString barcode = m_fastBarcodeInput->text().trimmed();
+    if (barcode.isEmpty()) return;
     validateAndAddByBarcode(barcode);
 }
 
 void OrderPage::validateAndAddByBarcode(const QString &barcode)
 {
-    // If the previous order was already finalized/saved, start a fresh order automatically
+    const QString normalizedBarcode = barcode.trimmed();
+    if (normalizedBarcode.isEmpty()) return;
+
     if (m_orderAlreadySaved) {
         resetNewOrder();
     }
 
-    if (m_productRepo->count() == 0)
-        m_productRepo->load();
+    if (!m_productRepo || !m_productRepo->load()) {
+        showProductUnavailable(normalizedBarcode, "Product.txt could not be read. Check the product data file and try again.");
+        emit statusMessage("Could not read Product.txt.", false);
+        return;
+    }
 
-    const auto optProduct = m_productRepo->findByBarcode(barcode);
+    const auto optProduct = m_productRepo->findByBarcode(normalizedBarcode);
     if (!optProduct.has_value()) {
-        emit statusMessage("Product not found for barcode: " + barcode, false);
-        QMessageBox::warning(this, "Product Not Found",
-            "No product matches barcode \"" + barcode + "\".\nCheck Product.txt or try another barcode.");
+        const QString errMsg = QString("No item found for this barcode: %1").arg(normalizedBarcode);
+        showProductUnavailable(normalizedBarcode, errMsg);
+        emit statusMessage(errMsg, false);
+        QMessageBox::warning(this, "Barcode Not Found",
+                             QString("No item found for this barcode: %1\n\nThis barcode is not stored in product.txt.").arg(normalizedBarcode));
+        if (m_fastBarcodeInput) {
+            m_fastBarcodeInput->setText(normalizedBarcode);
+            m_fastBarcodeInput->selectAll();
+            m_fastBarcodeInput->setFocus();
+        }
         return;
     }
 
-    bool ok = false;
-    int qty = m_qtyEdit->text().toInt(&ok);
-    if (!ok || qty < 1) {
-        emit statusMessage("Quantity must be at least 1.", false);
-        QMessageBox::warning(this, "Invalid Quantity", "Please enter a valid quantity (minimum 1).");
-        m_qtyEdit->setFocus();
-        return;
-    }
-
+    const int qty = 1;
     const Product &product = optProduct.value();
 
-    // Check available stock
     int alreadyInCart = 0;
     for (const CartItem &ci : m_cart) {
-        if (ci.product.barcode == barcode)
+        if (ci.product.barcode == normalizedBarcode)
             alreadyInCart += ci.quantity;
     }
 
     if (qty + alreadyInCart > product.availableQty) {
-        const int remaining = product.availableQty - alreadyInCart;
-        const QString msg =
-            QString("Not enough stock for \"%1\".\nAvailable: %2 | In Cart: %3 | Maximum you can add: %4")
-            .arg(product.name).arg(product.availableQty).arg(alreadyInCart).arg(remaining > 0 ? remaining : 0);
-        emit statusMessage("Insufficient stock for " + product.name, false);
-        QMessageBox::warning(this, "Insufficient Stock", msg);
+        updateLastScannedCard(product, 0);
+        m_hasScannedProduct = false;
+        m_productLookupStatusLbl->setText(QString("%1 is in Product.txt, but only %2 unit(s) are available.")
+                                             .arg(product.name).arg(product.availableQty));
+        m_productLookupStatusLbl->setStyleSheet("color: #f59e0b; font-size: 13px; font-weight: bold; padding: 4px 0;");
+        emit statusMessage(
+            QString("Stock limit: %1 available, %2 already in cart.")
+                .arg(product.availableQty).arg(alreadyInCart), false);
+        QMessageBox::warning(this, "Stock Limit",
+                             QString("Cannot add %1. Only %2 unit(s) in stock, and %3 already in cart.")
+                                 .arg(product.name).arg(product.availableQty).arg(alreadyInCart));
+        if (m_fastBarcodeInput) { m_fastBarcodeInput->selectAll(); m_fastBarcodeInput->setFocus(); }
         return;
     }
 
     addProductToCart(product, qty);
     updateLastScannedCard(product, qty);
-    m_barcodeEdit->clear();
-    m_qtyEdit->setText("1");
-    m_barcodeEdit->setFocus();
+    m_productLookupStatusLbl->setText(QString("✔ %1 added to cart · quantity %2.").arg(product.name).arg(qty));
+    m_productLookupStatusLbl->setStyleSheet("color: #10b981; font-size: 13px; font-weight: bold; padding: 4px 0;");
+
+    if (m_fastBarcodeInput) {
+        m_fastBarcodeInput->clear();
+        m_fastBarcodeInput->setFocus();
+    }
+}
+
+void OrderPage::addProductToCart(const Product &product, int qty)
+{
+    for (CartItem &ci : m_cart) {
+        if (ci.product.barcode == product.barcode) {
+            ci.quantity += qty;
+            refreshCartTable();
+            emit statusMessage(QString("Updated: %1 × %2").arg(product.name).arg(ci.quantity), true);
+            return;
+        }
+    }
+
+    CartItem newItem;
+    newItem.product  = product;
+    newItem.quantity = qty;
+    m_cart.append(newItem);
+    refreshCartTable();
+    emit statusMessage(QString("Added: %1").arg(product.name), true);
 }
 
 void OrderPage::updateLastScannedCard(const Product &product, int qty)
 {
-    // Store the last scanned product so the Inspect button can pre-select it
     m_lastScannedProduct = product;
     m_hasScannedProduct = true;
 
-    // Display ALL information stored in Product.txt for this barcode item
     m_scannedNameLbl->setText(product.name);
     m_scannedIdLbl->setText(QString::number(product.productId));
     m_scannedBarcodeLbl->setText(product.barcode);
@@ -1069,19 +1123,37 @@ void OrderPage::updateLastScannedCard(const Product &product, int qty)
     m_scannedTaxLbl->setText(QString("PKR %1").arg(product.tax, 0, 'f', 2));
     m_scannedDiscountLbl->setText(QString("PKR %1").arg(product.discount, 0, 'f', 2));
     m_scannedUnitLbl->setText(product.unit);
-    m_scannedStockLbl->setText(QString("%1 %2").arg(product.availableQty).arg(product.unit == "weight" ? "kg" : "units"));
+    m_scannedStockLbl->setText(QString::number(product.availableQty));
     m_scannedPathLbl->setText(product.barcodeFilePath);
+    m_scannedAddedQtyLbl->setText(QString::number(qty));
 
-    // Make the product information card visible
-    m_lastScannedCard->setVisible(true);
+    if (m_emptyPlaceholderCard) m_emptyPlaceholderCard->setVisible(false);
+    if (m_lastScannedCard) m_lastScannedCard->setVisible(true);
+}
+
+void OrderPage::showProductUnavailable(const QString &barcode, const QString &message)
+{
+    m_hasScannedProduct = false;
+    m_scannedNameLbl->setText("No item found");
+    m_scannedIdLbl->setText("—");
+    m_scannedBarcodeLbl->setText(barcode);
+    m_scannedAcronymLbl->setText("—");
+    m_scannedPriceLbl->setText("—");
+    m_scannedTaxLbl->setText("—");
+    m_scannedDiscountLbl->setText("—");
+    m_scannedUnitLbl->setText("—");
+    m_scannedStockLbl->setText("—");
+    m_scannedPathLbl->setText("—");
+    m_scannedAddedQtyLbl->setText("0");
+    m_productLookupStatusLbl->setText(message);
+    m_productLookupStatusLbl->setStyleSheet("color: #ef4444; font-size: 13px; font-weight: 700; padding: 4px 0;");
+    if (m_emptyPlaceholderCard) m_emptyPlaceholderCard->setVisible(false);
+    if (m_lastScannedCard) m_lastScannedCard->setVisible(true);
 }
 
 void OrderPage::clearScannedProductCard()
 {
     m_hasScannedProduct = false;
-    m_lastScannedProduct = Product();
-    m_lastScannedCard->setVisible(false);
-
     m_scannedNameLbl->setText("—");
     m_scannedIdLbl->setText("—");
     m_scannedBarcodeLbl->setText("—");
@@ -1092,292 +1164,284 @@ void OrderPage::clearScannedProductCard()
     m_scannedUnitLbl->setText("—");
     m_scannedStockLbl->setText("—");
     m_scannedPathLbl->setText("—");
+    m_scannedAddedQtyLbl->setText("0");
+    m_productLookupStatusLbl->setText("Scan or type a barcode to show product details here.");
+    m_productLookupStatusLbl->setStyleSheet("font-size: 12px; color: #94a3b8; padding: 2px 0;");
+    if (m_lastScannedCard) m_lastScannedCard->setVisible(false);
+    if (m_emptyPlaceholderCard) m_emptyPlaceholderCard->setVisible(true);
 }
 
 void OrderPage::removeLastScannedItem()
 {
-    if (!m_hasScannedProduct)
-        return;
-
-    const QString barcode = m_lastScannedProduct.barcode;
-    const QString name    = m_lastScannedProduct.name;
-
-    // Remove this product from the cart
+    if (!m_hasScannedProduct) return;
+    const QString bc = m_lastScannedProduct.barcode;
     for (int i = 0; i < m_cart.size(); ++i) {
-        if (m_cart[i].product.barcode == barcode) {
+        if (m_cart[i].product.barcode == bc) {
             m_cart.removeAt(i);
             break;
         }
     }
-
     clearScannedProductCard();
-
-    if (m_cameraWidget)
-        m_cameraWidget->resetView();
-
     refreshCartTable();
-    emit statusMessage("Removed \"" + name + "\" from order.", true);
 }
 
-void OrderPage::addProductToCart(const Product &product, int qty)
+void OrderPage::removeSelectedFromCart()
 {
-    for (CartItem &ci : m_cart) {
-        if (ci.product.barcode == product.barcode) {
-            ci.quantity += qty;
-            refreshCartTable();
-            emit statusMessage(QString("Updated \"%1\" quantity to %2.").arg(product.name).arg(ci.quantity), true);
-            return;
-        }
-    }
-
-    CartItem newItem;
-    newItem.product  = product;
-    newItem.quantity = qty;
-    m_cart.append(newItem);
+    const int row = m_cartTable ? m_cartTable->currentRow() : -1;
+    if (row < 0 || row >= m_cart.size()) return;
+    const QString name = m_cart[row].product.name;
+    m_cart.removeAt(row);
     refreshCartTable();
-    emit statusMessage(QString("Added \"%1\" × %2 to cart.").arg(product.name).arg(qty), true);
+    emit statusMessage(QString("Removed: %1").arg(name), true);
 }
 
 void OrderPage::refreshCartTable()
 {
     m_cartTable->setRowCount(0);
-    double totalGross = 0.0;
-    double totalDiscount = 0.0;
-    double totalTax = 0.0;
-    int totalItemsCount = 0;
+
+    QList<BillItem> billItems;
+    QList<double> taxes;
+    int totalItems = 0;
 
     for (int i = 0; i < m_cart.size(); ++i) {
         const CartItem &ci = m_cart[i];
-        const double lineNet = ci.quantity * (ci.product.unitPrice - ci.product.discount);
-        const double lineTax = ci.quantity * ci.product.tax;
-        const double lineTotal = lineNet + lineTax;
+        totalItems += ci.quantity;
 
-        totalGross    += ci.quantity * ci.product.unitPrice;
-        totalDiscount += ci.quantity * ci.product.discount;
-        totalTax      += lineTax;
-        totalItemsCount += ci.quantity;
+        BillItem bi;
+        bi.acronym   = ci.product.acronym;
+        bi.unitPrice = ci.product.unitPrice;
+        bi.discount  = ci.product.discount;
+        bi.quantity  = ci.quantity;
+        bi.lineTotal = ci.quantity * (ci.product.unitPrice - ci.product.discount);
+        billItems.append(bi);
+        taxes.append(ci.product.tax);
 
         const int row = m_cartTable->rowCount();
         m_cartTable->insertRow(row);
 
-        auto setCell = [&](int col, const QString &text, Qt::AlignmentFlag align = Qt::AlignCenter) {
-            QTableWidgetItem *item = new QTableWidgetItem(text);
-            item->setTextAlignment(align);
-            m_cartTable->setItem(row, col, item);
+        auto setC = [&](int col, const QString &text, Qt::AlignmentFlag align = Qt::AlignCenter) {
+            QTableWidgetItem *it = new QTableWidgetItem(text);
+            it->setTextAlignment(align);
+            m_cartTable->setItem(row, col, it);
         };
 
-        setCell(0, QString::number(i + 1));
-        setCell(1, ci.product.barcode);
-        setCell(2, ci.product.acronym);
-        setCell(3, ci.product.name, Qt::AlignLeft);
-        setCell(4, QString("PKR %1").arg(ci.product.unitPrice, 0, 'f', 2));
-        setCell(5, QString("PKR %1").arg(ci.product.discount, 0, 'f', 2));
-        setCell(6, QString::number(ci.quantity));
-        setCell(7, QString("PKR %1").arg(lineTotal, 0, 'f', 2));
+        setC(0, QString::number(i + 1));
+        setC(1, ci.product.barcode);
+        setC(2, ci.product.acronym);
+        setC(3, ci.product.name, Qt::AlignLeft);
+        setC(4, QString("PKR %1").arg(ci.product.unitPrice, 0, 'f', 2));
+        setC(5, QString("PKR %1").arg(ci.product.discount, 0, 'f', 2));
+        setC(6, QString::number(ci.quantity));
+        setC(7, QString("PKR %1").arg(bi.lineTotal + (ci.product.tax * ci.quantity), 0, 'f', 2));
     }
 
-    const double totalPayable = totalGross - totalDiscount + totalTax;
+    double seasonalPercent = m_seasonMgr ? m_seasonMgr->getActiveSeasonalDiscountPercentage() : 0.0;
+    double specialPercent  = m_seasonMgr ? m_seasonMgr->getSpecialDiscountPercentage() : 0.0;
 
-    m_cartItemsCountLbl->setText(QString("Total Items: %1").arg(totalItemsCount));
-    m_cartSubtotalLbl->setText(QString("PKR %1").arg(totalGross, 0, 'f', 2));
-    m_cartDiscountLbl->setText(QString("PKR %1").arg(totalDiscount, 0, 'f', 2));
-    m_cartTaxLbl->setText(QString("PKR %1").arg(totalTax, 0, 'f', 2));
-    m_cartTotalPayableLbl->setText(QString("PKR %1").arg(totalPayable, 0, 'f', 2));
+    CalculationResult calc = BillCalculator::calculate(billItems, taxes, seasonalPercent, specialPercent);
 
-    // Automatically select the active scanned item, or keep row selection, or select row 0
-    if (m_cartTable->rowCount() > 0) {
-        int selectRow = -1;
-        if (m_hasScannedProduct) {
-            for (int i = 0; i < m_cart.size(); ++i) {
-                if (m_cart[i].product.barcode == m_lastScannedProduct.barcode) {
-                    selectRow = i;
-                    break;
-                }
-            }
-        }
-        if (selectRow < 0)
-            selectRow = 0;
+    m_cartItemsCountLbl->setText(QString("Total Items: %1").arg(totalItems));
+    m_cartSubtotalLbl->setText(QString("PKR %1").arg(calc.grossSubtotal, 0, 'f', 2));
+    m_cartDiscountLbl->setText(QString("PKR %1").arg(calc.totalProductDiscount, 0, 'f', 2));
+    m_cartSeasonalDiscLbl->setText(QString("PKR %1 (%2%)").arg(calc.seasonalDiscount, 0, 'f', 2).arg(seasonalPercent, 0, 'f', 1));
+    m_cartSpecialDiscLbl->setText(QString("PKR %1 (%2%)").arg(calc.specialDiscount, 0, 'f', 2).arg(specialPercent, 0, 'f', 1));
+    m_cartTaxLbl->setText(QString("PKR %1").arg(calc.totalTax, 0, 'f', 2));
+    m_cartTotalPayableLbl->setText(QString("PKR %1").arg(calc.totalPayable, 0, 'f', 2));
 
-        m_cartTable->selectRow(selectRow);
-        m_cartTable->setCurrentCell(selectRow, 0);
+    if (m_cartTable->rowCount() > 0)
+        m_cartTable->selectRow(0);
+    else {
+        m_cartTable->insertRow(0);
+        m_cartTable->setSpan(0, 0, 1, m_cartTable->columnCount());
+        auto *empty = new QTableWidgetItem("Your cart is empty. Scan or look up a product to get started.");
+        empty->setTextAlignment(Qt::AlignCenter);
+        empty->setFlags(Qt::NoItemFlags);
+        m_cartTable->setItem(0, 0, empty);
+        m_cartTable->setRowHeight(0, 72);
     }
 }
 
 void OrderPage::increaseSelectedItemQty()
 {
     int row = m_cartTable->currentRow();
-    if (row < 0 || row >= m_cart.size()) {
-        if (m_hasScannedProduct) {
-            for (int i = 0; i < m_cart.size(); ++i) {
-                if (m_cart[i].product.barcode == m_lastScannedProduct.barcode) {
-                    row = i;
-                    break;
-                }
-            }
-        }
-        if ((row < 0 || row >= m_cart.size()) && !m_cart.isEmpty())
-            row = 0;
-    }
-
-    if (row < 0 || row >= m_cart.size()) {
-        emit statusMessage("Cart is empty. Scan a barcode to add an item.", false);
-        return;
-    }
+    if (row < 0 || row >= m_cart.size()) return;
 
     CartItem &ci = m_cart[row];
     if (ci.quantity + 1 > ci.product.availableQty) {
         QMessageBox::warning(this, "Stock Limit",
-            QString("Cannot increase quantity. Maximum available stock for \"%1\" is %2.")
-                .arg(ci.product.name).arg(ci.product.availableQty));
+            QString("Cannot increase quantity. Maximum stock for \"%1\" is %2.").arg(ci.product.name).arg(ci.product.availableQty));
         return;
     }
-
     ci.quantity += 1;
     refreshCartTable();
     m_cartTable->selectRow(row);
+    emit statusMessage(QString("%1 quantity increased to %2.").arg(ci.product.name).arg(ci.quantity), true);
 }
 
 void OrderPage::decreaseSelectedItemQty()
 {
     int row = m_cartTable->currentRow();
-    if (row < 0 || row >= m_cart.size()) {
-        if (m_hasScannedProduct) {
-            for (int i = 0; i < m_cart.size(); ++i) {
-                if (m_cart[i].product.barcode == m_lastScannedProduct.barcode) {
-                    row = i;
-                    break;
-                }
-            }
-        }
-        if ((row < 0 || row >= m_cart.size()) && !m_cart.isEmpty())
-            row = 0;
-    }
-
-    if (row < 0 || row >= m_cart.size()) {
-        emit statusMessage("Cart is empty.", false);
-        return;
-    }
+    if (row < 0 || row >= m_cart.size()) return;
 
     CartItem &ci = m_cart[row];
     if (ci.quantity <= 1) {
-        // The minimum quantity is 1; an item is never removed by "- Qty".
-        emit statusMessage("Quantity cannot be less than 1.", false);
+        emit statusMessage("Quantity is already at minimum (1). Use Remove Selected to remove.", false);
         return;
     }
-
     ci.quantity -= 1;
     refreshCartTable();
     m_cartTable->selectRow(row);
+    emit statusMessage(QString("%1 quantity decreased to %2.").arg(ci.product.name).arg(ci.quantity), true);
 }
 
 void OrderPage::clearCart()
 {
     if (!m_cart.isEmpty()) {
-        const auto reply = QMessageBox::question(
-            this, "Clear Order", "Are you sure you want to clear the entire order?",
-            QMessageBox::Yes | QMessageBox::No);
-        if (reply != QMessageBox::Yes)
-            return;
+        const auto r = QMessageBox::question(this, "Clear Cart", "Clear all items from this order?", QMessageBox::Yes | QMessageBox::No);
+        if (r != QMessageBox::Yes) return;
     }
-
-    // Remove every item, the scanned-product card and the camera picture.
-    m_cart.clear();
-    m_currentOrderId.clear();
-    m_currentBillId.clear();
-    m_barcodeEdit->clear();
-    m_qtyEdit->setText("1");
-    clearScannedProductCard();
-    if (m_cameraWidget)
-        m_cameraWidget->resetView();
-
-    refreshCartTable();
-    emit statusMessage("Order cleared.", true);
+    resetNewOrder();
 }
 
-void OrderPage::showDescriptionForSelected()
+void OrderPage::displayProductInInspector(const Product &product)
 {
-    int row = m_cartTable->currentRow();
-    if (row < 0 || row >= m_cart.size()) {
-        if (m_hasScannedProduct) {
-            for (int i = 0; i < m_cart.size(); ++i) {
-                if (m_cart[i].product.barcode == m_lastScannedProduct.barcode) {
-                    row = i;
-                    break;
-                }
-            }
-        }
-        if ((row < 0 || row >= m_cart.size()) && !m_cart.isEmpty())
-            row = 0;
-    }
+    auto setR = [&](int row, const QString &attr, const QString &val) {
+        QTableWidgetItem *it0 = new QTableWidgetItem(attr);
+        QTableWidgetItem *it1 = new QTableWidgetItem(val);
+        it0->setFont(QFont("Segoe UI", 9, QFont::Bold));
+        m_descSpecsTable->setItem(row, 0, it0);
+        m_descSpecsTable->setItem(row, 1, it1);
+    };
 
-    if (row >= 0 && row < m_cart.size()) {
-        ProductDescriptionDialog dlg(m_cart[row].product, m_styleSheet, this);
-        dlg.exec();
-        return;
-    }
-
-    if (m_hasScannedProduct) {
-        ProductDescriptionDialog dlg(m_lastScannedProduct, m_styleSheet, this);
-        dlg.exec();
-        return;
-    }
-
-    const QString barcode = m_barcodeEdit->text().trimmed();
-    if (!barcode.isEmpty()) {
-        const auto opt = m_productRepo->findByBarcode(barcode);
-        if (opt.has_value()) {
-            ProductDescriptionDialog dlg(opt.value(), m_styleSheet, this);
-            dlg.exec();
-            return;
-        }
-    }
-
-    if (m_productRepo->count() > 0) {
-        ProductDescriptionDialog dlg(m_productRepo->all().first(), m_styleSheet, this);
-        dlg.exec();
-        return;
-    }
-
-    QMessageBox::information(this, "Description", "No product available to view description.");
+    setR(0, "Product ID", QString::number(product.productId));
+    setR(1, "Barcode", product.barcode);
+    setR(2, "Category ID", product.categoryId);
+    setR(3, "Name", product.name);
+    setR(4, "Acronym", product.acronym);
+    setR(5, "Measurement Unit", product.unit);
+    setR(6, "Unit Price", QString("PKR %1").arg(product.unitPrice, 0, 'f', 2));
+    setR(7, "Tax per Unit", QString("PKR %1").arg(product.tax, 0, 'f', 2));
+    setR(8, "Available Stock", QString("%1 units").arg(product.availableQty));
 }
 
-void OrderPage::refreshTotals()
+void OrderPage::onProductSelectedInInspector(int idx)
 {
+    if (m_productRepo && idx >= 0 && idx < m_productRepo->count()) {
+        displayProductInInspector(m_productRepo->all().at(idx));
+    }
+}
+
+void OrderPage::onPaymentModeChanged(int)
+{
+    const QString mode = m_paymentModeCombo->currentText().toLower();
+    m_merchantCombo->clear();
+    if (mode == "cash") {
+        m_merchantCombo->addItem("Cash Counter");
+        m_amountTenderedEdit->setEnabled(true);
+    } else if (mode == "card") {
+        m_merchantCombo->addItems({"Visa", "Mastercard", "ABL", "HBL", "Meezan Bank", "Bank Alfalah", "Standard Chartered"});
+        m_amountTenderedEdit->setEnabled(false);
+    } else if (mode == "wallet") {
+        m_merchantCombo->addItems({"JazzCash", "EasyPaisa", "SadaPay", "NayaPay", "UPaisa"});
+        m_amountTenderedEdit->setEnabled(false);
+    }
+}
+
+void OrderPage::onAmountTenderedChanged(const QString &text)
+{
+    bool ok = false;
+    double given = text.toDouble(&ok);
     Bill b = buildBill();
-    m_payAmountDueLbl->setText(QString("PKR %1").arg(b.totalPayable, 0, 'f', 2));
-    onAmountTenderedChanged(m_amountTenderedEdit->text());
+    if (ok && given >= b.totalPayable) {
+        m_changeReturnLbl->setText(QString("Change to Return: PKR %1").arg(given - b.totalPayable, 0, 'f', 2));
+        m_changeReturnLbl->setStyleSheet("color: #10b981; font-weight: bold; font-size: 15px;");
+    } else if (ok) {
+        m_changeReturnLbl->setText(QString("Remaining Due: PKR %1").arg(b.totalPayable - given, 0, 'f', 2));
+        m_changeReturnLbl->setStyleSheet("color: #ef4444; font-weight: bold; font-size: 15px;");
+    } else {
+        m_changeReturnLbl->setText("Change to Return: PKR 0.00");
+    }
+}
+
+bool OrderPage::validateCashPayment(bool showMsg)
+{
+    if (m_paymentModeCombo->currentText() != "cash")
+        return true;
+
+    bool ok = false;
+    double given = m_amountTenderedEdit->text().toDouble(&ok);
+    double total = buildBill().totalPayable;
+
+    if (ok && given >= total)
+        return true;
+
+    if (showMsg) {
+        QMessageBox::warning(this, "Insufficient Cash", QString("Amount received must be at least PKR %1.").arg(total, 0, 'f', 2));
+        m_amountTenderedEdit->setFocus();
+    }
+    return false;
+}
+
+bool OrderPage::validateCustomerName(bool)
+{
+    const QString name = m_customerNameEdit->text().trimmed();
+    if (name.isEmpty()) {
+        QMessageBox::warning(this, "Customer Name Required",
+                             "Please enter the customer's name.\n"
+                             "The name must start with a letter and contain only letters and spaces.");
+        m_customerNameEdit->setFocus();
+        return false;
+    }
+    static const QRegularExpression nameRx("^[A-Za-z][A-Za-z ]*$");
+    if (!nameRx.match(name).hasMatch()) {
+        QMessageBox::warning(this, "Invalid Customer Name",
+                             "The customer name must:\n"
+                             "• Start with a letter (not a number or space)\n"
+                             "• Contain only letters (A–Z, a–z) and spaces\n\n"
+                             "Example: \"Ali Hassan\" or \"Sarah\"");
+        m_customerNameEdit->setFocus();
+        m_customerNameEdit->selectAll();
+        return false;
+    }
+    return true;
 }
 
 void OrderPage::ensureOrderAndBillIds()
 {
-    const QDateTime now = QDateTime::currentDateTime();
-    if (m_currentOrderId.isEmpty())
-        m_currentOrderId = Order::generateId(now.date().day());
-    if (m_currentBillId.isEmpty())
+    if (m_currentOrderId.isEmpty()) {
+        m_currentOrderId = Order::generateId(QDate::currentDate().day());
+    }
+    if (m_currentBillId.isEmpty()) {
         m_currentBillId = Bill::generateId();
-
-    if (m_previewOrderIdLbl)
-        m_previewOrderIdLbl->setText(m_currentOrderId);
-    if (m_previewOrderDateLbl)
-        m_previewOrderDateLbl->setText(now.toString("yyyy-MM-dd HH:mm:ss"));
+    }
+    if (m_previewOrderIdLbl) m_previewOrderIdLbl->setText(m_currentOrderId);
+    if (m_previewOrderDateLbl) {
+        const QDateTime now = QDateTime::currentDateTime();
+        m_previewOrderDateLbl->setText(now.toString("yyyy-MM-dd hh:mm:ss"));
+    }
 }
 
-// ─────────────────────────────────────────────────────────────
-//  BILL & ORDER CREATION & RECEIPT PREVIEW
-// ─────────────────────────────────────────────────────────────
+void OrderPage::refreshTotals()
+{
+    ensureOrderAndBillIds();
+    Bill b = buildBill();
+    m_payAmountDueLbl->setText(QString("Total Amount Due: PKR %1").arg(b.totalPayable, 0, 'f', 2));
+    onAmountTenderedChanged(m_amountTenderedEdit->text());
+}
+
 Bill OrderPage::buildBill() const
 {
-    const QDateTime now = QDateTime::currentDateTime();
-    Bill bill;
-    bill.billId = m_currentBillId.isEmpty() ? Bill::generateId() : m_currentBillId;
-    QString name = m_customerNameEdit->text().trimmed();
-    if (name.isEmpty())
-        name = "Customer";
-    bill.customerName = name;
-    bill.orderId = m_currentOrderId.isEmpty() ? Order::generateId(now.date().day()) : m_currentOrderId;
-    bill.paymentStatus = m_orderStatusCombo->currentText();
+    Bill b;
+    b.billId       = m_currentBillId.isEmpty() ? Bill::generateId() : m_currentBillId;
+    b.orderId      = m_currentOrderId.isEmpty() ? Order::generateId(QDate::currentDate().day()) : m_currentOrderId;
+    b.customerName = m_customerNameEdit ? m_customerNameEdit->text().trimmed() : "Customer";
+    if (b.customerName.isEmpty()) b.customerName = "Customer";
 
-    QList<double> taxList;
+    const QDateTime now = QDateTime::currentDateTime();
+    b.billDate = now.toString("yyyy-MM-dd");
+    b.billTime = now.toString("hh:mm:ss");
+
+    QList<double> taxes;
     for (const CartItem &ci : m_cart) {
         BillItem bi;
         bi.acronym   = ci.product.acronym;
@@ -1385,56 +1449,61 @@ Bill OrderPage::buildBill() const
         bi.discount  = ci.product.discount;
         bi.quantity  = ci.quantity;
         bi.lineTotal = ci.quantity * (ci.product.unitPrice - ci.product.discount);
-        bill.items.append(bi);
-        taxList.append(ci.product.tax);
+        b.items.append(bi);
+        taxes.append(ci.product.tax);
     }
 
-    bill.recalculate(taxList);
-    return bill;
+    double seasonalPercent = m_seasonMgr ? m_seasonMgr->getActiveSeasonalDiscountPercentage(now.date()) : 0.0;
+    double specialPercent  = m_seasonMgr ? m_seasonMgr->getSpecialDiscountPercentage() : 0.0;
+
+    bool okGiven = false;
+    double given = m_amountTenderedEdit ? m_amountTenderedEdit->text().toDouble(&okGiven) : 0.0;
+
+    CalculationResult calc = BillCalculator::calculate(b.items, taxes, seasonalPercent, specialPercent, okGiven ? given : 0.0);
+
+    b.totalWithoutTax  = calc.grossSubtotal;
+    b.totalTax         = calc.totalTax;
+    b.totalDiscount    = calc.totalProductDiscount;
+    b.seasonalDiscount = calc.seasonalDiscount;
+    b.specialDiscount  = calc.specialDiscount;
+    b.totalPayable     = calc.totalPayable;
+    b.amountReceived   = okGiven ? given : calc.totalPayable;
+    b.balanceReturned  = (b.amountReceived > b.totalPayable) ? (b.amountReceived - b.totalPayable) : 0.0;
+    b.paymentStatus    = m_orderStatusCombo ? m_orderStatusCombo->currentText().toLower() : "paid";
+
+    return b;
 }
 
 Order OrderPage::buildOrder() const
 {
-    const QDateTime now = QDateTime::currentDateTime();
     Order o;
-    o.orderId         = m_currentOrderId.isEmpty() ? Order::generateId(now.date().day()) : m_currentOrderId;
-    o.orderDate       = now.date().toString("yyyy-MM-dd");
-    o.orderTime       = now.time().toString("HH:mm:ss");
-    QString name      = m_customerNameEdit->text().trimmed();
-    if (name.isEmpty())
-        name = "Customer";
-    o.customerName    = name;
-    o.customerContact = m_customerContactEdit->text().trimmed().isEmpty() ? "-" : m_customerContactEdit->text().trimmed();
-    o.status          = m_orderStatusCombo->currentText();
-    o.paymentMode     = m_paymentModeCombo->currentText();
-
-    if (o.paymentMode == "cash") {
-        o.paymentMerchant = "-";
-    } else {
-        const QString m = m_merchantCombo->currentText();
-        if (m == "Other" && !m_customMerchantEdit->text().trimmed().isEmpty())
-            o.paymentMerchant = m_customMerchantEdit->text().trimmed();
-        else
-            o.paymentMerchant = m;
-    }
+    const QDateTime now = QDateTime::currentDateTime();
+    o.orderId          = m_currentOrderId.isEmpty() ? Order::generateId(now.date().day()) : m_currentOrderId;
+    o.orderDate        = now.toString("yyyy-MM-dd");
+    o.orderTime        = now.toString("hh:mm:ss");
+    o.customerName     = m_customerNameEdit ? m_customerNameEdit->text().trimmed() : "Customer";
+    if (o.customerName.isEmpty()) o.customerName = "Customer";
+    o.customerContact  = m_customerContactEdit ? m_customerContactEdit->text().trimmed() : "";
+    o.status           = m_orderStatusCombo ? m_orderStatusCombo->currentText().toLower() : "paid";
+    o.paymentMode      = m_paymentModeCombo ? m_paymentModeCombo->currentText().toLower() : "cash";
+    o.paymentMerchant  = m_merchantCombo ? m_merchantCombo->currentText().trimmed() : "Cash Desk";
 
     Bill b = buildBill();
-    o.paymentAmount = b.totalPayable;
+    o.paymentAmount    = b.totalPayable;
     return o;
 }
 
 QList<OrderDetail> OrderPage::buildOrderDetails() const
 {
-    const QDateTime now = QDateTime::currentDateTime();
-    const QString orderId = m_currentOrderId.isEmpty() ? Order::generateId(now.date().day()) : m_currentOrderId;
+    const QString oid = m_currentOrderId.isEmpty() ? Order::generateId(QDate::currentDate().day()) : m_currentOrderId;
     QList<OrderDetail> list;
     for (const CartItem &ci : m_cart) {
-        OrderDetail d;
-        d.orderId   = orderId;
-        d.productId = ci.product.productId;
-        d.barcode   = ci.product.barcode;
-        d.quantity  = ci.quantity;
-        list.append(d);
+        OrderDetail od;
+        od.orderId   = oid;
+        od.productId = ci.product.productId;
+        od.barcode   = ci.product.barcode;
+        od.quantity  = ci.quantity;
+        list.append(od);
     }
     return list;
 }
@@ -1442,77 +1511,33 @@ QList<OrderDetail> OrderPage::buildOrderDetails() const
 void OrderPage::refreshBillPreview()
 {
     ensureOrderAndBillIds();
+    Bill b = buildBill();
+    Order o = buildOrder();
 
-    Order order = buildOrder();
-    Bill bill = buildBill();
-
-    QString html;
-    html += "<div style='font-family: Segoe UI, sans-serif; color: #e2e8f0; line-height: 1.5;'>";
-    html += "<h2 style='text-align: center; color: #38bdf8; margin-bottom: 2px;'>ShopScan Point of Sale</h2>";
-    html += "<h4 style='text-align: center; color: #94a3b8; margin-top: 0px;'>SALES RECEIPT / TAX INVOICE</h4>";
-    html += "<hr style='border: 1px solid #334155;'>";
-
-    html += "<table width='100%' style='margin-bottom: 12px; font-size: 13px;'>";
-    html += QString("<tr><td><b>Bill ID:</b> %1</td><td align='right'><b>Order ID:</b> %2</td></tr>").arg(bill.billId).arg(order.orderId);
-    html += QString("<tr><td><b>Date:</b> %1 %2</td><td align='right'><b>Order Status:</b> %3</td></tr>").arg(order.orderDate).arg(order.orderTime).arg(order.status);
-    html += QString("<tr><td><b>Customer:</b> %1</td><td align='right'><b>Contact:</b> %2</td></tr>").arg(order.customerName).arg(order.customerContact.isEmpty() ? "-" : order.customerContact);
-    html += QString("<tr><td><b>Payment Mode:</b> %1</td><td align='right'><b>Merchant:</b> %2</td></tr>").arg(order.paymentMode).arg(order.paymentMerchant);
-    html += "</table>";
-
-    html += "<table width='100%' border='1' cellspacing='0' cellpadding='6' style='border-collapse: collapse; border: 1px solid #334155; font-size: 13px;'>";
-    html += "<tr style='background-color: #1e293b; color: #f1f5f9; font-weight: bold;'>";
-    html += "<th>Acronym</th><th>Unit Price</th><th>Disc/u</th><th>Qty</th><th>Line Total</th></tr>";
-
-    for (const BillItem &bi : bill.items) {
-        html += QString("<tr align='center'><td>%1</td><td>PKR %2</td><td>PKR %3</td><td>%4</td><td>PKR %5</td></tr>")
-                    .arg(bi.acronym)
-                    .arg(bi.unitPrice, 0, 'f', 2)
-                    .arg(bi.discount, 0, 'f', 2)
-                    .arg(bi.quantity)
-                    .arg(bi.lineTotal, 0, 'f', 2);
+    QList<BillDetail> details;
+    for (const CartItem &ci : m_cart) {
+        BillDetail bd;
+        bd.billId              = b.billId;
+        bd.productAcronym      = ci.product.acronym;
+        bd.unitPriceWithoutTax = ci.product.unitPrice;
+        bd.productQuantity     = ci.quantity;
+        bd.lineDiscount        = ci.product.discount * ci.quantity;
+        details.append(bd);
     }
-    html += "</table>";
 
-    html += "<div style='margin-top: 14px; text-align: right; font-size: 14px;'>";
-    html += QString("<p>Subtotal (without tax): <b>PKR %1</b></p>").arg(bill.totalWithoutTax, 0, 'f', 2);
-    html += QString("<p>Total Tax: <b>PKR %1</b></p>").arg(bill.totalTax, 0, 'f', 2);
-    html += QString("<p>Total Discount: <b>PKR %1</b></p>").arg(bill.totalDiscount, 0, 'f', 2);
-    html += QString("<h3 style='color: #38bdf8;'>TOTAL PAYABLE: PKR %1</h3>").arg(bill.totalPayable, 0, 'f', 2);
-    html += "</div>";
-
-    html += "<hr style='border: 1px solid #334155;'>";
-    html += "<p style='text-align: center; color: #94a3b8; font-size: 11px;'>Thank you for shopping at ShopScan! Please retain this receipt.</p>";
-    html += "</div>";
-
+    const QString html = PDFGenerator::generateReceiptHtml(b, o.paymentMode, o.paymentMerchant, o.customerContact, details);
     m_billReceiptBrowser->setHtml(html);
 }
 
-// ─────────────────────────────────────────────────────────────
-//  COMPLETE & SAVE ORDER (INCREMENT 2 REQUIREMENT)
-// ─────────────────────────────────────────────────────────────
 bool OrderPage::saveCurrentOrderAndBill(bool showPrompt)
 {
     if (m_cart.isEmpty()) {
-        if (showPrompt)
-            QMessageBox::warning(this, "Empty Cart", "The cart is empty. Add items first.");
+        if (showPrompt) QMessageBox::warning(this, "Empty Cart", "The cart is empty. Add items first.");
         return false;
     }
 
     if (!validateCustomerName(true))
         return false;
-
-    // Stock is only reduced when the order is completed, so re-check it now.
-    for (const CartItem &ci : m_cart) {
-        const auto current = m_productRepo->findById(ci.product.productId);
-        if (!current.has_value() || ci.quantity > current->availableQty) {
-            if (showPrompt)
-                QMessageBox::warning(this, "Insufficient Stock",
-                    QString("Not enough stock for \"%1\". Available: %2.")
-                        .arg(ci.product.name)
-                        .arg(current.has_value() ? current->availableQty : 0));
-            return false;
-        }
-    }
 
     ensureOrderAndBillIds();
 
@@ -1520,72 +1545,88 @@ bool OrderPage::saveCurrentOrderAndBill(bool showPrompt)
     QList<OrderDetail> details = buildOrderDetails();
     Bill bill = buildBill();
 
-    if (!order.isValid() || !bill.isValid()) {
-        if (showPrompt)
-            QMessageBox::warning(this, "Validation Error", "Order or Bill data is invalid. Please verify all fields.");
+    // If editing an existing order, route to OrderEditor (Requirement 3)
+    if (m_isEditingExistingOrder && m_orderEditor) {
+        double seasonalPercent = m_seasonMgr ? m_seasonMgr->getActiveSeasonalDiscountPercentage() : 0.0;
+        double specialPercent  = m_seasonMgr ? m_seasonMgr->getSpecialDiscountPercentage() : 0.0;
+        QString err;
+
+        if (m_orderEditor->commitEdits(m_editingOriginalOrderId, details, order.customerName, order.customerContact,
+                                       order.paymentMode, order.paymentMerchant, bill.amountReceived,
+                                       seasonalPercent, specialPercent, err)) {
+            m_orderAlreadySaved = true;
+            m_isEditingExistingOrder = false;
+            m_billStatusBadge->setText("\u2714 ORDER UPDATED");
+            m_billStatusBadge->setStyleSheet("background-color: #12301f; color: #7ee2a8; font-weight: bold; padding: 6px 12px; border-radius: 6px;");
+            m_completeOrderBtn->setEnabled(false);
+            m_newOrderBtn->setEnabled(true);
+            emit statusMessage(QString("Order #%1 updated successfully.").arg(m_editingOriginalOrderId), true);
+            QMessageBox::information(this, "Order Updated", QString("Order #%1 has been successfully updated!").arg(m_editingOriginalOrderId));
+            return true;
+        } else {
+            QMessageBox::critical(this, "Edit Failed", err);
+            return false;
+        }
+    }
+
+    // New Order save
+    // Check available stock
+    for (const CartItem &ci : m_cart) {
+        auto current = m_productRepo->findById(ci.product.productId);
+        if (!current.has_value() || ci.quantity > current->availableQty) {
+            if (showPrompt)
+                QMessageBox::warning(this, "Insufficient Stock",
+                    QString("Not enough stock for \"%1\". Available: %2.")
+                        .arg(ci.product.name).arg(current.has_value() ? current->availableQty : 0));
+            return false;
+        }
+    }
+
+    // Save Order.txt & OrderDetail.txt
+    QString orderPath  = m_dataDir + "/Order.txt";
+    QString detailPath = m_dataDir + "/OrderDetail.txt";
+    OrderRepository ordRepo(orderPath, detailPath);
+    const bool replacingDetails = !ordRepo.loadDetailsForOrder(order.orderId).isEmpty();
+    const bool detailsSaved = ordRepo.saveOrder(order) && (replacingDetails
+        ? ordRepo.updateDetailsForOrder(order.orderId, details)
+        : ordRepo.saveDetails(details));
+    if (!detailsSaved) {
+        if (showPrompt) QMessageBox::critical(this, "Save Failed", "Could not write to Order.txt or OrderDetail.txt.");
         return false;
     }
 
-    // Collect distinct canonical target directories
-    QStringList targetDirs;
-    const QString canonicalData = QDir(m_dataDir).canonicalPath();
-    if (!canonicalData.isEmpty())
-        targetDirs << canonicalData;
-    else
-        targetDirs << QDir::cleanPath(m_dataDir);
-
-    const QString altDevDir   = QDir(QCoreApplication::applicationDirPath() + "/../data").canonicalPath();
-    const QString altBuildDir = QDir(QCoreApplication::applicationDirPath() + "/data").canonicalPath();
-    for (const QString &d : {altDevDir, altBuildDir}) {
-        if (!d.isEmpty() && QDir(d).exists() && !targetDirs.contains(d))
-            targetDirs << d;
-    }
-
-    bool anyOrderSaved = false;
-    bool anyBillSaved  = false;
-
-    for (const QString &dir : targetDirs) {
-        const QString orderPath  = dir + "/Order.txt";
-        const QString detailPath = dir + "/OrderDetail.txt";
-        const QString billPath   = dir + "/Bill.txt";
-
-        OrderRepository orderRepo(orderPath, detailPath);
-        if (orderRepo.saveOrder(order) && orderRepo.saveDetails(details))
-            anyOrderSaved = true;
-
-        BillRepository billRepo(billPath);
-        if (billRepo.saveBill(bill))
-            anyBillSaved = true;
-    }
-
-    if (!anyOrderSaved || !anyBillSaved) {
-        if (showPrompt)
-            QMessageBox::critical(this, "Save Failed", "Could not write to Order.txt, OrderDetail.txt, or Bill.txt.");
+    // Save Bill.txt (Requirement 8)
+    QString billPath = m_dataDir + "/Bill.txt";
+    BillRepository bRepo(billPath);
+    if (!bRepo.saveBill(bill)) {
+        if (showPrompt) QMessageBox::critical(this, "Save Failed", "Could not write to Bill.txt.");
         return false;
     }
 
-    // Reduce available quantity in shared Product catalogue once
+    // Save BillDetail.txt (Requirement 9)
+    QList<BillDetail> bDetails;
+    for (const CartItem &ci : m_cart) {
+        BillDetail bd;
+        bd.billId              = bill.billId;
+        bd.productAcronym      = ci.product.acronym;
+        bd.unitPriceWithoutTax = ci.product.unitPrice;
+        bd.productQuantity     = ci.quantity;
+        bd.lineDiscount        = ci.product.discount * ci.quantity;
+        bDetails.append(bd);
+    }
+    QString billDetailPath = m_dataDir + "/BillDetail.txt";
+    BillDetailRepository bdRepo(billDetailPath);
+    bdRepo.saveDetails(bDetails);
+
+    // Reduce stock in Product.txt (Requirement 5)
     for (const CartItem &ci : m_cart) {
         m_productRepo->reduceStock(ci.product.productId, ci.quantity);
     }
     m_productRepo->save();
 
-    // Sync any secondary distinct data directory
-    for (const QString &dir : targetDirs) {
-        const QString prodPath = dir + "/Product.txt";
-        if (QDir(dir).canonicalPath() != canonicalData && QFileInfo::exists(prodPath)) {
-            ProductRepository altRepo(prodPath);
-            if (altRepo.load()) {
-                for (const CartItem &ci : m_cart)
-                    altRepo.reduceStock(ci.product.productId, ci.quantity);
-                altRepo.save();
-            }
-        }
-    }
-
     m_orderAlreadySaved = true;
     m_billStatusBadge->setText("\u2714 ORDER CONFIRMED");
-    m_billStatusBadge->setStyleSheet("background-color: #12301f; color: #7ee2a8; border: 1px solid #1f4d33; padding: 6px 12px; border-radius: 6px; font-weight: bold;");
+    m_billStatusBadge->setStyleSheet("background-color: #12301f; color: #7ee2a8; font-weight: bold; padding: 6px 12px; border-radius: 6px;");
     m_completeOrderBtn->setEnabled(false);
     m_newOrderBtn->setEnabled(true);
 
@@ -1595,48 +1636,39 @@ bool OrderPage::saveCurrentOrderAndBill(bool showPrompt)
 
 void OrderPage::completeAndSaveOrder()
 {
-    if (!validateCashPayment(true))
-        return;
-
-    const QMessageBox::StandardButton answer = QMessageBox::question(
-        this, "Confirm Order",
-        "Do you want to confirm this order?",
-        QMessageBox::Yes | QMessageBox::No,
-        QMessageBox::No);
-
-    if (answer != QMessageBox::Yes)
-        return;
-
-    // File updates are handled internally; the cashier only confirms the order.
-    saveCurrentOrderAndBill(false);
+    if (!validateCashPayment(true)) return;
+    // No confirmation dialog — single click to pay
+    saveCurrentOrderAndBill(true);
 }
 
 void OrderPage::resetNewOrder()
 {
     m_cart.clear();
     m_orderAlreadySaved = false;
+    m_isEditingExistingOrder = false;
+    m_editingOriginalOrderId.clear();
+
     const QDateTime now = QDateTime::currentDateTime();
     m_currentOrderId = Order::generateId(now.date().day());
-    m_currentBillId = Bill::generateId();
-    m_customerNameEdit->clear();
-    m_customerContactEdit->clear();
-    m_amountTenderedEdit->clear();
-    m_changeReturnLbl->setText("Change to Return: PKR 0.00");
-    m_billStatusBadge->setText("PENDING CONFIRMATION");
-    m_billStatusBadge->setStyleSheet("");
-    m_completeOrderBtn->setEnabled(true);
-    m_newOrderBtn->setEnabled(false);
+    m_currentBillId  = Bill::generateId();
 
-    // Reset the product information card to hidden state
+    if (m_customerNameEdit) m_customerNameEdit->clear();
+    if (m_customerContactEdit) m_customerContactEdit->clear();
+    if (m_amountTenderedEdit) m_amountTenderedEdit->clear();
+    if (m_changeReturnLbl) m_changeReturnLbl->setText("Change to Return: PKR 0.00");
+    if (m_billStatusBadge) {
+        m_billStatusBadge->setText("PENDING CONFIRMATION");
+        m_billStatusBadge->setStyleSheet("");
+    }
+    if (m_completeOrderBtn) m_completeOrderBtn->setEnabled(true);
+    if (m_newOrderBtn) m_newOrderBtn->setEnabled(false);
+
     clearScannedProductCard();
-
-    if (m_cameraWidget)
-        m_cameraWidget->resetView();
+    if (m_cameraWidget) m_cameraWidget->resetView();
 
     refreshCartTable();
-    // Navigate to Step 0 (Scanning) so the cashier can immediately scan the next product
     goToStep(0);
-    emit statusMessage("Ready for next customer — scan a product barcode.", true);
+    emit statusMessage("Ready for next customer.", true);
 }
 
 void OrderPage::generateBill()
@@ -1645,17 +1677,45 @@ void OrderPage::generateBill()
         QMessageBox::warning(this, "Empty Cart", "The cart is empty. Add items first.");
         return;
     }
-
-    if (!validateCustomerName(true))
-        return;
-
     ensureOrderAndBillIds();
+    Bill b = buildBill();
+    QList<Product> prods;
+    for (const CartItem &ci : m_cart) prods.append(ci.product);
 
-    Bill bill = buildBill();
-    QList<Product> products;
-    for (const CartItem &ci : m_cart)
-        products.append(ci.product);
-
-    BillDialog dlg(bill, products, m_styleSheet, this);
+    BillDialog dlg(b, prods, m_styleSheet, this);
     dlg.exec();
+}
+
+void OrderPage::printPdfBill()
+{
+    if (m_cart.isEmpty()) {
+        QMessageBox::warning(this, "Empty Cart", "The cart is empty. Add items first.");
+        return;
+    }
+    ensureOrderAndBillIds();
+    Bill b = buildBill();
+    Order o = buildOrder();
+
+    QList<BillDetail> details;
+    for (const CartItem &ci : m_cart) {
+        BillDetail bd;
+        bd.billId              = b.billId;
+        bd.productAcronym      = ci.product.acronym;
+        bd.unitPriceWithoutTax = ci.product.unitPrice;
+        bd.productQuantity     = ci.quantity;
+        bd.lineDiscount        = ci.product.discount * ci.quantity;
+        details.append(bd);
+    }
+
+    BillPrintDialog dlg(b, o.paymentMode, o.paymentMerchant, o.customerContact, details, this);
+    dlg.exec();
+}
+
+void OrderPage::showDescriptionForSelected()
+{
+    int row = m_cartTable->currentRow();
+    if (row >= 0 && row < m_cart.size()) {
+        ProductDescriptionDialog dlg(m_cart[row].product, m_styleSheet, this);
+        dlg.exec();
+    }
 }

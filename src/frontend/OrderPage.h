@@ -1,22 +1,6 @@
 // ============================================================
 // OrderPage.h
-// POS order-recording widget (multi-step workflow).
-//
-// Responsibilities (SRP):
-//   • Provide an intuitive multi-step cashier workflow:
-//       1. Product Scanning (Camera + Manual)
-//       2. Product Description (Specification inspector)
-//       3. Cart Management (Quantities, line totals, discounts)
-//       4. Customer Details (Name, contact)
-//       5. Payment Processing (Cash/Card/Wallet, merchants, change, order status)
-//       6. Bill Review (on-screen bill; "Complete Order" saves Order.txt,
-//          OrderDetail.txt, Bill.txt and then reduces the stock in Product.txt)
-//   • Validate quantity against available stock in Product.txt
-//   • Enforce all Increment 2 constraints on Orders and Bills
-//   • Decrement inventory upon order completion and persist changes
-//
-// Signals produced for the parent window:
-//   statusMessage(text, isSuccess) – forwarded to the main status bar
+// POS order-recording widget with fast cashier workflow (Increment 3)
 // ============================================================
 
 #ifndef ORDERPAGE_H
@@ -26,6 +10,9 @@
 #include "Order.h"
 #include "Product.h"
 #include "ProductRepository.h"
+#include "SeasonManager.h"
+#include "OrderEditor.h"
+#include "BillDetailRepository.h"
 
 #include <QList>
 #include <QString>
@@ -33,6 +20,7 @@
 
 class CameraWidget;
 class QComboBox;
+class QFrame;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -40,7 +28,6 @@ class QStackedWidget;
 class QTableWidget;
 class QTextBrowser;
 
-// A lightweight cart row: product + requested quantity
 struct CartItem
 {
     Product product;
@@ -52,37 +39,36 @@ class OrderPage : public QWidget
     Q_OBJECT
 
 public:
-    /**
-     * @param productRepo  Shared product catalogue (pre-loaded).
-     * @param dataDir      Directory that holds Order.txt, OrderDetail.txt, Bill.txt.
-     * @param parent       Parent widget.
-     */
-    explicit OrderPage(ProductRepository *productRepo,
-                       const QString     &dataDir,
-                       QWidget           *parent = nullptr);
+    explicit OrderPage(ProductRepository    *productRepo,
+                       const QString        &dataDir,
+                       SeasonManager        *seasonMgr      = nullptr,
+                       OrderEditor          *orderEditor    = nullptr,
+                       BillDetailRepository *billDetailRepo = nullptr,
+                       QWidget              *parent         = nullptr);
 
-    /** Called by MainWindow to inject the current stylesheet before show. */
     void setAppStyleSheet(const QString &css);
-
-    /** Called when navigating away from the POS tab so camera resources are released. */
     void stopCamera();
+
+    // Fast Cashier Workflow Actions (Requirement 10)
+    void holdCurrentOrder();
+    void resumeHeldOrder();
+    void openProductLookup();
+    void quickCheckout();
+    void loadOrderForEditing(const QString &orderId);
 
 signals:
     void statusMessage(const QString &text, bool success);
 
 public slots:
-    /** Called when the camera on this page detects a barcode. */
     void onBarcodeScanned(const QString &barcode);
-
-    /** Navigates directly to a specific step in the cashier workflow. */
     void goToStep(int index);
 
 private slots:
-    void addItemToCart();
     void increaseSelectedItemQty();
     void decreaseSelectedItemQty();
     void clearCart();
     void generateBill();
+    void printPdfBill();
     void completeAndSaveOrder();
     void resetNewOrder();
     void showDescriptionForSelected();
@@ -90,6 +76,7 @@ private slots:
     void onPaymentModeChanged(int modeIndex);
     void onAmountTenderedChanged(const QString &text);
     void removeLastScannedItem();
+    void removeSelectedFromCart();
 
 private:
     void buildUi();
@@ -105,13 +92,13 @@ private:
     void refreshBillPreview();
     void updateStepIndicator();
     void addProductToCart(const Product &product, int qty);
+    void submitFastBarcodeIfPresent();
     void validateAndAddByBarcode(const QString &barcode);
     void displayProductInInspector(const Product &product);
     void updateLastScannedCard(const Product &product, int qty);
     void clearScannedProductCard();
+    void showProductUnavailable(const QString &barcode, const QString &message);
 
-    /** True when the customer name holds letters and spaces only. Shows a
-     *  message otherwise (and jumps to the customer step if asked to). */
     bool validateCustomerName(bool goToCustomerStep = false);
     bool validateCashPayment(bool showMessage = true);
 
@@ -122,27 +109,38 @@ private:
     bool saveCurrentOrderAndBill(bool showPrompt = true);
     void ensureOrderAndBillIds();
 
-    // Repositories
-    ProductRepository *m_productRepo = nullptr;
-    QString            m_dataDir;
+    // Repositories & Managers
+    ProductRepository    *m_productRepo    = nullptr;
+    QString               m_dataDir;
+    SeasonManager        *m_seasonMgr      = nullptr;
+    OrderEditor          *m_orderEditor    = nullptr;
+    BillDetailRepository *m_billDetailRepo = nullptr;
 
-    // Current cart state
+    // Cart and Order state
     QList<CartItem> m_cart;
     QString         m_currentOrderId;
     QString         m_currentBillId;
     bool            m_orderAlreadySaved = false;
 
+    // Order editing state
+    bool            m_isEditingExistingOrder = false;
+    QString         m_editingOriginalOrderId;
+
     // Navigation & Stack
-    QStackedWidget       *m_stack = nullptr;
+    QStackedWidget      *m_stack = nullptr;
     QList<QPushButton*>  m_stepButtons;
     int                  m_currentStep = 0;
 
-    // ── Step 1: Scanning Controls ─────────────────────────
-    CameraWidget *m_cameraWidget       = nullptr;
-    QLineEdit    *m_barcodeEdit        = nullptr;
-    QLineEdit    *m_qtyEdit            = nullptr;
-    QPushButton  *m_addItemBtn         = nullptr;
-    QWidget      *m_lastScannedCard    = nullptr;
+    // Fast POS Top Shortcut Bar
+    QFrame      *m_fastBarFrame     = nullptr;
+    QLineEdit   *m_fastBarcodeInput = nullptr;
+    QPushButton *m_fastBarcodeOkBtn = nullptr;
+
+    // Step 0: Scanning Controls
+    CameraWidget *m_cameraWidget           = nullptr;
+    QWidget      *m_emptyPlaceholderCard   = nullptr;
+    QWidget      *m_lastScannedCard        = nullptr;
+    QLabel       *m_productLookupStatusLbl = nullptr;
     QLabel       *m_scannedNameLbl     = nullptr;
     QLabel       *m_scannedIdLbl       = nullptr;
     QLabel       *m_scannedBarcodeLbl  = nullptr;
@@ -153,50 +151,52 @@ private:
     QLabel       *m_scannedUnitLbl     = nullptr;
     QLabel       *m_scannedStockLbl    = nullptr;
     QLabel       *m_scannedPathLbl     = nullptr;
-    QPushButton  *m_inspectFromScanBtn = nullptr;  // "Inspect Full Specification" button
-    Product       m_lastScannedProduct;            // track the last scanned product
-    bool          m_hasScannedProduct  = false;    // whether a product has been scanned
+    QLabel       *m_scannedAddedQtyLbl = nullptr;
+    Product       m_lastScannedProduct;
+    bool          m_hasScannedProduct  = false;
 
-    // ── Step 2: Description Controls ──────────────────────
+    // Step 1: Description Controls
     QComboBox    *m_descProductCombo  = nullptr;
     QLineEdit    *m_descBarcodeSearch = nullptr;
     QTableWidget *m_descSpecsTable    = nullptr;
     QLabel       *m_descNameHeader    = nullptr;
 
-    // ── Step 3: Cart Management Controls ──────────────────
-    QTableWidget *m_cartTable         = nullptr;
-    QLabel       *m_cartItemsCountLbl = nullptr;
-    QLabel       *m_cartSubtotalLbl   = nullptr;
-    QLabel       *m_cartDiscountLbl   = nullptr;
-    QLabel       *m_cartTaxLbl        = nullptr;
+    // Step 2: Cart Management Controls
+    QTableWidget *m_cartTable           = nullptr;
+    QLabel       *m_cartItemsCountLbl   = nullptr;
+    QLabel       *m_cartSubtotalLbl     = nullptr;
+    QLabel       *m_cartDiscountLbl     = nullptr;
+    QLabel       *m_cartSeasonalDiscLbl = nullptr;
+    QLabel       *m_cartSpecialDiscLbl  = nullptr;
+    QLabel       *m_cartTaxLbl          = nullptr;
     QLabel       *m_cartTotalPayableLbl = nullptr;
-    QPushButton  *m_increaseQtyBtn    = nullptr;
-    QPushButton  *m_decreaseQtyBtn    = nullptr;
-    QPushButton  *m_clearBtn          = nullptr;
-    QPushButton  *m_cartInspectBtn    = nullptr;
+    QPushButton  *m_increaseQtyBtn      = nullptr;
+    QPushButton  *m_decreaseQtyBtn      = nullptr;
+    QPushButton  *m_clearBtn            = nullptr;
+    QPushButton  *m_cartInspectBtn      = nullptr;
 
-    // ── Step 4: Customer Info Controls ────────────────────
+    // Step 3: Customer Info Controls
     QLineEdit    *m_customerNameEdit    = nullptr;
     QLineEdit    *m_customerContactEdit = nullptr;
     QComboBox    *m_orderStatusCombo    = nullptr;
     QLabel       *m_previewOrderIdLbl   = nullptr;
-    QLabel       *m_previewOrderDateLbl  = nullptr;
+    QLabel       *m_previewOrderDateLbl = nullptr;
 
-    // ── Step 5: Payment Processing Controls ───────────────
-    QLabel       *m_payAmountDueLbl   = nullptr;
-    QComboBox    *m_paymentModeCombo  = nullptr;
-    QComboBox    *m_merchantCombo     = nullptr;
-    QLineEdit    *m_customMerchantEdit= nullptr;
-    QLineEdit    *m_amountTenderedEdit= nullptr;
-    QLabel       *m_changeReturnLbl   = nullptr;
+    // Step 4: Payment Processing Controls
+    QLabel       *m_payAmountDueLbl    = nullptr;
+    QComboBox    *m_paymentModeCombo   = nullptr;
+    QComboBox    *m_merchantCombo      = nullptr;
+    QLineEdit    *m_customMerchantEdit = nullptr;
+    QLineEdit    *m_amountTenderedEdit = nullptr;
+    QLabel       *m_changeReturnLbl    = nullptr;
 
-    // ── Step 6: Bill Preview & Generation Controls ────────
+    // Step 5: Bill Preview & Generation Controls
     QTextBrowser *m_billReceiptBrowser = nullptr;
     QPushButton  *m_completeOrderBtn   = nullptr;
     QPushButton  *m_newOrderBtn        = nullptr;
+    QPushButton  *m_printPdfBtn        = nullptr;
     QLabel       *m_billStatusBadge    = nullptr;
 
-    // Stylesheet cache (passed from MainWindow)
     QString m_styleSheet;
 };
 
