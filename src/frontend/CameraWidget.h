@@ -39,6 +39,8 @@ public:
 
     // Reset camera preview to idle placeholder
     void resetView();
+    // Restart a fresh camera scan after a barcode has been detected.
+    void restartCamera();
 
 signals:
     void scanningStarted();
