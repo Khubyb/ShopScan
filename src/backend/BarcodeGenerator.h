@@ -7,7 +7,7 @@
 class BarcodeGenerator
 {
 public:
-    // Accepts exactly six digits. The first digit must not be zero.
+    // Accepts exactly six digits (CCPPPP format: Category ID + Product Identifier).
     static bool isValidNumber(const QString &number);
 
     // Creates a Code 39 barcode image containing the six-digit number.

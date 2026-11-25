@@ -1,0 +1,4 @@
+10 Grocery GROC #
+11 Electronics ELEC #
+12 Clothing CLOTH #
+13 Stationery STAT #

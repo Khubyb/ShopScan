@@ -212,6 +212,17 @@ void CameraWidget::startCamera()
     m_failedReads = 0;
     ++m_session;
 
+    if (m_camera && m_camera->isOpened()) {
+        m_state = State::Scanning;
+        if (m_cancelBtn)
+            m_cancelBtn->setVisible(false);
+        m_statusLabel->setText("Scanning for barcode...");
+        updateUi();
+        m_timer->start();
+        emit scanningStarted();
+        return;
+    }
+
     m_state = State::Opening;
     if (m_cancelBtn)
         m_cancelBtn->setVisible(false);
@@ -445,7 +456,6 @@ void CameraWidget::handleDecodeResult(const QString &number)
     m_state = State::Detected;
     m_detectedNumber = number;
     m_shownImage = matToImage(m_decodeFrame);   // the picture in which the barcode was read
-    releaseCameraAsync();                  // camera light goes off
 
     renderPreview();
     if (m_cancelBtn) {
@@ -454,7 +464,7 @@ void CameraWidget::handleDecodeResult(const QString &number)
         m_cancelBtn->raise();
     }
     m_statusLabel->setText("Barcode detected: " + number
-                           + ". Camera paused. Press \"Start Camera\" to scan again.");
+                           + ". Camera paused. Click \"Add More Items\" to scan another product.");
     updateUi();
     emit barcodeDetected(number);
 }
@@ -479,6 +489,32 @@ void CameraWidget::resetView()
     showIdleMessage("Camera is stopped.\nPress \"Start Camera\" to scan a barcode.");
     m_statusLabel->setText("Camera is ready.");
     updateUi();
+}
+
+void CameraWidget::restartCamera()
+{
+    if (m_camera && m_camera->isOpened()) {
+        m_shownImage = QImage();
+        m_decodeFrame = cv::Mat();
+        m_decodeGap.invalidate();
+        m_detectedNumber.clear();
+        m_pendingNumber.clear();
+        m_pendingCount = 0;
+        m_missCount = 0;
+        m_failedReads = 0;
+        ++m_session;
+
+        m_state = State::Scanning;
+        if (m_cancelBtn)
+            m_cancelBtn->setVisible(false);
+        m_statusLabel->setText("Scanning for barcode...");
+        updateUi();
+        m_timer->start();
+        emit scanningStarted();
+    } else {
+        resetView();
+        startCamera();
+    }
 }
 
 void CameraWidget::showIdleMessage(const QString &text)

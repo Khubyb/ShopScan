@@ -8,13 +8,17 @@
 
 bool BarcodeGenerator::isValidNumber(const QString &number)
 {
-    if (number.length() != 6 || number.at(0) == QChar('0'))
+    if (number.length() != 6)
         return false;
 
     for (const QChar ch : number) {
         if (!ch.isDigit() || ch.unicode() > 127)
             return false;
     }
+
+    // First digit must be 1-9 (never 0), because category IDs are 10-99
+    if (number.at(0) == QChar('0'))
+        return false;
 
     return true;
 }
