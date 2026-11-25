@@ -212,6 +212,22 @@ QString ThemeManager::styleSheet(Mode mode)
         QPushButton#closePreviewBtn:hover {
             background: #c62828;
         }
+        QPushButton#cameraCancelBtn {
+            background-color: #ef4444;
+            color: #ffffff;
+            border: none;
+            border-radius: 6px;
+            font-size: 16px;
+            font-weight: 900;
+            padding: 0px;
+            margin: 0px;
+        }
+        QPushButton#cameraCancelBtn:hover {
+            background-color: #dc2626;
+        }
+        QPushButton#cameraCancelBtn:pressed {
+            background-color: #b91c1c;
+        }
 
         QLabel#status {
             background: @infoBg@;
@@ -245,6 +261,17 @@ QString ThemeManager::styleSheet(Mode mode)
             letter-spacing: 4px;
         }
         QLineEdit#numberInput:focus {
+            border: 2px solid @inputFocus@;
+        }
+        QLineEdit#compactInput {
+            background: @inputBg@;
+            color: @text@;
+            border: 1.5px solid @inputBorder@;
+            border-radius: 8px;
+            padding: 4px 10px;
+            font-size: 13px;
+        }
+        QLineEdit#compactInput:focus {
             border: 2px solid @inputFocus@;
         }
         QFrame#preview {
@@ -282,9 +309,62 @@ QString ThemeManager::styleSheet(Mode mode)
         QPushButton#secondaryButton:hover {
             background: @secondaryHover@;
         }
-        QPushButton:disabled {
+        QPushButton#dangerButton {
+            background: #e53935;
+            color: #ffffff;
+        }
+        QPushButton#dangerButton:hover {
+            background: #c62828;
+        }
+        QPushButton:disabled,
+        QPushButton#primaryButton:disabled,
+        QPushButton#secondaryButton:disabled,
+        QPushButton#dangerButton:disabled {
             background: @disabledBg@;
             color: @disabledText@;
+        }
+
+        /* ── Tables & Headers ─────────────────────── */
+        QTableWidget {
+            background-color: @panelBg@;
+            alternate-background-color: @inputBg@;
+            color: @text@;
+            gridline-color: @panelBorder@;
+            border: 1px solid @panelBorder@;
+            border-radius: 8px;
+            selection-background-color: @primary@;
+            selection-color: @primaryText@;
+            font-size: 13px;
+        }
+        QHeaderView::section {
+            background-color: @inputBg@;
+            color: @pageTitle@;
+            padding: 8px;
+            font-weight: 700;
+            border: 1px solid @panelBorder@;
+            font-size: 12px;
+        }
+
+        /* ── ComboBox ─────────────────────────────── */
+        QComboBox {
+            background-color: @inputBg@;
+            color: @text@;
+            border: 1.5px solid @inputBorder@;
+            border-radius: 8px;
+            padding: 8px 12px;
+            font-size: 13px;
+            font-weight: 600;
+        }
+        QComboBox:focus {
+            border: 2px solid @inputFocus@;
+        }
+        QComboBox QAbstractItemView {
+            background-color: @panelBg@;
+            color: @text@;
+            border: 1px solid @panelBorder@;
+            selection-background-color: @primary@;
+            selection-color: @primaryText@;
+            padding: 4px;
         }
     )";
 

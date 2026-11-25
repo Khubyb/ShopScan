@@ -113,6 +113,7 @@ private:
     /** True when the customer name holds letters and spaces only. Shows a
      *  message otherwise (and jumps to the customer step if asked to). */
     bool validateCustomerName(bool goToCustomerStep = false);
+    bool validateCashPayment(bool showMessage = true);
 
     Bill buildBill() const;
     Order buildOrder() const;
