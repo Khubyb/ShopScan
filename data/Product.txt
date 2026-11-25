@@ -1,10 +1,11 @@
-101 100001 MILK1L Milk count 120.00 2.00 5.00 40 barcodes/barcode_100001.png #
-102 100002 BREAWD Bread count 80.00 1.50 0.00 100 barcodes/barcode_100002.png #
-103 100003 SUGAR1 Sugar weight 160.00 3.00 10.00 30 barcodes/barcode_100003.png #
-104 100004 RICEL5 Rice weight 450.00 5.00 20.00 20 barcodes/barcode_100004.png #
-105 100005 OILSUN SunflowerOil count 350.00 4.00 0.00 15 barcodes/barcode_100005.png #
-106 100006 TEABGS Tea count 200.00 2.50 15.00 40 barcodes/barcode_100006.png #
-107 100007 SALTPK Salt count 50.00 0.50 0.00 80 barcodes/barcode_100007.png #
-108 100008 CHICKN Chicken weight 600.00 10.00 25.00 10 barcodes/barcode_100008.png #
-109 100009 YOGURT Yogurt count 90.00 1.00 5.00 25 barcodes/barcode_100009.png #
-110 100010 BUTLRP Butter count 280.00 3.50 0.00 20 barcodes/barcode_100010.png #
+101 10 100001 MILK1L Milk count 120.00 2.00 5.00 35 barcodes/barcode_100001.png #
+102 10 100002 BREAWD Bread count 80.00 1.50 0.00 100 barcodes/barcode_100002.png #
+103 10 100003 SUGAR1 Sugar weight 160.00 3.00 10.00 30 barcodes/barcode_100003.png #
+104 10 100004 RICEL5 Rice weight 450.00 5.00 20.00 20 barcodes/barcode_100004.png #
+105 10 100005 OILSUN SunflowerOil count 350.00 4.00 0.00 15 barcodes/barcode_100005.png #
+106 10 100006 TEABGS Tea count 200.00 2.50 15.00 40 barcodes/barcode_100006.png #
+107 10 100007 SALTPK Salt count 50.00 0.50 0.00 80 barcodes/barcode_100007.png #
+108 10 100008 CHICKN Chicken weight 600.00 10.00 25.00 10 barcodes/barcode_100008.png #
+109 10 100009 YOGURT Yogurt count 90.00 1.00 5.00 25 barcodes/barcode_100009.png #
+110 10 100010 BUTLRP Butter count 280.00 3.50 0.00 20 barcodes/barcode_100010.png #
+111 13 130111 MBL Mobile count 18.00 5.00 2.00 15 barcodes/barcode_130111.png #
