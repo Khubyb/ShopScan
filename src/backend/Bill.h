@@ -1,18 +1,22 @@
 // ============================================================
 // Bill.h
-// Data model for a Bill and its line-items.
+// Data model for a Bill (Requirement 8)
 //
-// Responsibilities (SRP):
-//   • Hold the computed bill totals and per-item rows
-//   • Parse / serialise to Bill.txt format
-//
-// Bill.txt format (one bill per line, ends with #):
-//   billId customerName orderId numItems
-//   [acronym unitPrice discount qty | ...repeated per item...]
-//   totalWithoutTax totalTax totalDiscount totalPayable paymentStatus #
-//
-// Items within a bill line are separated by '|'.
-// Individual fields within each item are separated by ' '.
+// File format (14 space-separated fields, ends with #):
+//   1. Bill ID (9 digits)
+//   2. Customer Name (spaces stored as '_')
+//   3. Order ID (8 digits)
+//   4. Total without tax
+//   5. Total tax
+//   6. Total applicable product discount
+//   7. Total payable bill
+//   8. Amount received
+//   9. Balance returned
+//   10. Payment status
+//   11. Seasonal discount
+//   12. Special discount
+//   13. Bill date (YYYY-MM-DD)
+//   14. Bill time (HH:MM:SS)
 // ============================================================
 
 #ifndef BILL_H
@@ -21,7 +25,7 @@
 #include <QList>
 #include <QString>
 
-// ── BillItem ─────────────────────────────────────────────────
+// ── BillItem (used for in-memory invoice generation and calculation) ─────
 struct BillItem
 {
     QString acronym;
@@ -39,7 +43,6 @@ struct BillItem
                quantity >= 1;
     }
 
-    // Serialise to the |-delimited section inside a Bill.txt line
     QString toField() const;
     static BillItem fromField(const QString &field);
 };
@@ -47,23 +50,30 @@ struct BillItem
 // ── Bill ─────────────────────────────────────────────────────
 struct Bill
 {
-    QString         billId;         // 9-digit unique ID
+    QString         billId;           // 9-digit unique ID
     QString         customerName;
-    QString         orderId;        // links to Order.txt
-    QList<BillItem> items;
+    QString         orderId;          // 8-digit links to Order.txt
+    QList<BillItem> items;            // line items
 
-    double totalWithoutTax = 0.0;
-    double totalTax        = 0.0;
-    double totalDiscount   = 0.0;
-    double totalPayable    = 0.0;
-    QString paymentStatus;          // mirrors order status
+    double totalWithoutTax  = 0.0;
+    double totalTax         = 0.0;
+    double totalDiscount    = 0.0;    // total product-level discount
+    double totalPayable     = 0.0;
+    double amountReceived   = 0.0;
+    double balanceReturned  = 0.0;
+    QString paymentStatus;            // paid | on-hold | in-progress | archived
+
+    double seasonalDiscount = 0.0;
+    double specialDiscount  = 0.0;
+
+    QString billDate;                 // YYYY-MM-DD
+    QString billTime;                 // HH:MM:SS
 
     bool isValid() const
     {
         return billId.length() == 9 &&
                orderId.length() == 8 &&
                !customerName.trimmed().isEmpty() &&
-               !items.isEmpty() &&
                totalWithoutTax >= 0.0 &&
                totalTax >= 0.0 &&
                totalDiscount >= 0.0 &&
@@ -71,13 +81,13 @@ struct Bill
                !paymentStatus.trimmed().isEmpty();
     }
 
-    /** Recalculates all totals from the item list (needs per-unit tax). */
-    void recalculate(const QList<double> &taxPerItem);
+    /** Recalculates totals from items and discounts. */
+    void recalculate(const QList<double> &taxPerItem, double seasonalAmt = 0.0, double specialAmt = 0.0);
 
-    /** Serialise to one Bill.txt line (trailing '#' included). */
+    /** Serialise to one Bill.txt line (14 fields, trailing '#' included). */
     QString toLine() const;
 
-    /** Parse one Bill.txt line. */
+    /** Parse one Bill.txt line (supports both 14-field format and legacy). */
     static Bill fromLine(const QString &line);
 
     /** Generate a unique 9-digit bill ID. */

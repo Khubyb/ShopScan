@@ -29,6 +29,32 @@ bool BillRepository::saveBill(const Bill &bill)
     return true;
 }
 
+bool BillRepository::updateBill(const Bill &bill)
+{
+    QList<Bill> list = loadBills();
+    bool found = false;
+    for (int i = 0; i < list.size(); ++i) {
+        if (list[i].billId == bill.billId) {
+            list[i] = bill;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        list.append(bill);
+    }
+
+    QFile file(m_filePath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
+        return false;
+
+    QTextStream out(&file);
+    for (const Bill &b : list) {
+        out << b.toLine() << "\n";
+    }
+    return true;
+}
+
 QList<Bill> BillRepository::loadBills() const
 {
     QList<Bill> result;
@@ -46,4 +72,22 @@ QList<Bill> BillRepository::loadBills() const
             result.append(b);
     }
     return result;
+}
+
+std::optional<Bill> BillRepository::findByBillId(const QString &billId) const
+{
+    for (const Bill &b : loadBills()) {
+        if (b.billId == billId)
+            return b;
+    }
+    return std::nullopt;
+}
+
+std::optional<Bill> BillRepository::findByOrderId(const QString &orderId) const
+{
+    for (const Bill &b : loadBills()) {
+        if (b.orderId == orderId)
+            return b;
+    }
+    return std::nullopt;
 }

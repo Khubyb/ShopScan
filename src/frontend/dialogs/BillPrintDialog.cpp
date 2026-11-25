@@ -42,16 +42,11 @@ BillPrintDialog::BillPrintDialog(const Bill              &bill,
     pdfBtn->setMinimumHeight(36);
     connect(pdfBtn, &QPushButton::clicked, this, &BillPrintDialog::onSavePdf);
 
-    QPushButton *printBtn = new QPushButton("Print Receipt");
-    printBtn->setMinimumHeight(36);
-    connect(printBtn, &QPushButton::clicked, this, &BillPrintDialog::onPrint);
-
     QPushButton *closeBtn = new QPushButton("Close");
     closeBtn->setMinimumHeight(36);
     connect(closeBtn, &QPushButton::clicked, this, &QDialog::accept);
 
     topLay->addWidget(pdfBtn);
-    topLay->addWidget(printBtn);
     topLay->addWidget(closeBtn);
     mainLay->addLayout(topLay);
 
@@ -86,13 +81,5 @@ void BillPrintDialog::onSavePdf()
                 .arg(m_bill.billId).arg(filePath));
     } else {
         QMessageBox::critical(this, "PDF Error", "Failed to generate PDF: " + errorMsg);
-    }
-}
-
-void BillPrintDialog::onPrint()
-{
-    QString errorMsg;
-    if (PDFGenerator::printToPrinter(m_receiptHtml, this, errorMsg)) {
-        m_statusLabel->setText("Document sent to printer.");
     }
 }
