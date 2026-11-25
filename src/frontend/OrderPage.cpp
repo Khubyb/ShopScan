@@ -766,13 +766,6 @@ QWidget *OrderPage::buildCustomerStep()
         new QRegularExpressionValidator(QRegularExpression("^[+]?[0-9]{0,15}$"), m_customerContactEdit));
     form->addRow("Customer Phone Number:", m_customerContactEdit);
 
-    m_orderStatusCombo = new QComboBox;
-    m_orderStatusCombo->addItem("paid");
-    m_orderStatusCombo->addItem("in-progress");
-    m_orderStatusCombo->addItem("on-hold");
-    m_orderStatusCombo->setMinimumHeight(38);
-    form->addRow("Order Status:", m_orderStatusCombo);
-
     lay->addLayout(form);
     lay->addStretch();
 
@@ -840,6 +833,13 @@ QWidget *OrderPage::buildPaymentStep()
     m_customMerchantEdit->setPlaceholderText("Specify custom merchant name");
     m_customMerchantEdit->setVisible(false);
     form->addRow("", m_customMerchantEdit);
+
+    m_orderStatusCombo = new QComboBox;
+    m_orderStatusCombo->addItem("paid");
+    m_orderStatusCombo->addItem("in-progress");
+    m_orderStatusCombo->addItem("on-hold");
+    m_orderStatusCombo->setMinimumHeight(38);
+    form->addRow("Order Status:", m_orderStatusCombo);
 
     m_amountTenderedEdit = new QLineEdit;
     m_amountTenderedEdit->setPlaceholderText("Amount given by customer");
@@ -936,8 +936,15 @@ QWidget *OrderPage::buildBillStep()
     actRow->addStretch();
 
     m_newOrderBtn = new QPushButton("+ New Order");
+    m_newOrderBtn->setObjectName("primaryButton");
     m_newOrderBtn->setMinimumHeight(42);
-    m_newOrderBtn->setEnabled(false);
+    m_newOrderBtn->setCursor(Qt::PointingHandCursor);
+    m_newOrderBtn->setStyleSheet(
+        "QPushButton { background-color: #0284c7; color: #ffffff; font-weight: bold; font-size: 13px; "
+        "border-radius: 6px; padding: 0 20px; border: 1px solid #38bdf8; } "
+        "QPushButton:hover { background-color: #0369a1; } QPushButton:pressed { background-color: #075985; } "
+        "QPushButton:disabled { background-color: #475569; color: #94a3b8; border: 1px solid #334155; }");
+    m_newOrderBtn->setEnabled(true);
     connect(m_newOrderBtn, &QPushButton::clicked, this, &OrderPage::resetNewOrder);
     actRow->addWidget(m_newOrderBtn);
 
@@ -1654,6 +1661,7 @@ void OrderPage::resetNewOrder()
 
     if (m_customerNameEdit) m_customerNameEdit->clear();
     if (m_customerContactEdit) m_customerContactEdit->clear();
+    if (m_orderStatusCombo) m_orderStatusCombo->setCurrentIndex(0);
     if (m_amountTenderedEdit) m_amountTenderedEdit->clear();
     if (m_changeReturnLbl) m_changeReturnLbl->setText("Change to Return: PKR 0.00");
     if (m_billStatusBadge) {
@@ -1661,7 +1669,7 @@ void OrderPage::resetNewOrder()
         m_billStatusBadge->setStyleSheet("");
     }
     if (m_completeOrderBtn) m_completeOrderBtn->setEnabled(true);
-    if (m_newOrderBtn) m_newOrderBtn->setEnabled(false);
+    if (m_newOrderBtn) m_newOrderBtn->setEnabled(true);
 
     clearScannedProductCard();
     if (m_cameraWidget) m_cameraWidget->resetView();

@@ -69,15 +69,13 @@ OrderSearchDialog::OrderSearchDialog(OrderRepository      *orderRepo,
             });
     mainLay->addWidget(m_table, 1);
 
-    m_statusMsg = new QLabel;
-    m_statusMsg->setStyleSheet("font-size: 12px; color: #64748b;");
-    mainLay->addWidget(m_statusMsg);
-
     QHBoxLayout *btnLay = new QHBoxLayout;
     QPushButton *closeBtn = new QPushButton("Close");
+    closeBtn->setObjectName("primaryButton");
     connect(closeBtn, &QPushButton::clicked, this, &QDialog::reject);
 
-    QPushButton *viewBillBtn = new QPushButton("View Receipt / PDF");
+    QPushButton *viewBillBtn = new QPushButton("View Receipt");
+    viewBillBtn->setObjectName("primaryButton");
     connect(viewBillBtn, &QPushButton::clicked, this, &OrderSearchDialog::onViewBillClicked);
 
     QPushButton *editBtn = new QPushButton("Open & Edit Order");
@@ -134,8 +132,6 @@ void OrderSearchDialog::populateTable(const QString &filter)
         m_table->setItem(row, 5, it5);
     }
 
-    m_statusMsg->setText(QString("Showing %1 order(s) · paid orders need manager approval to edit within 7 days; held orders do not.")
-                              .arg(m_filteredOrders.size()));
     if (m_table->rowCount() > 0)
         m_table->selectRow(0);
     else {

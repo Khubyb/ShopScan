@@ -11,7 +11,6 @@
 
 QString BillItem::toField() const
 {
-    // Single-item token: "acronym unitPrice discount qty"
     return QString("%1 %2 %3 %4")
         .arg(acronym)
         .arg(unitPrice,  0, 'f', 2)
@@ -40,7 +39,7 @@ BillItem BillItem::fromField(const QString &field)
 
 // ── Bill ─────────────────────────────────────────────────────
 
-void Bill::recalculate(const QList<double> &taxPerItem)
+void Bill::recalculate(const QList<double> &taxPerItem, double seasonalAmt, double specialAmt)
 {
     totalWithoutTax = 0.0;
     totalTax        = 0.0;
@@ -57,34 +56,65 @@ void Bill::recalculate(const QList<double> &taxPerItem)
         totalTax        += tax;
     }
 
-    totalPayable = totalWithoutTax - totalDiscount + totalTax;
+    seasonalDiscount = seasonalAmt;
+    specialDiscount  = specialAmt;
+
+    totalPayable = totalWithoutTax - totalDiscount - seasonalDiscount - specialDiscount + totalTax;
+    if (totalPayable < 0.0)
+        totalPayable = 0.0;
+
+    if (amountReceived > 0.0)
+        balanceReturned = amountReceived - totalPayable;
+    else
+        balanceReturned = 0.0;
 }
 
 QString Bill::toLine() const
 {
-    // Format:
-    // billId customerName orderId numItems item1|item2|...
-    // totalWithoutTax totalTax totalDiscount totalPayable paymentStatus #
+    // Requirement 8 Format:
+    // 1. Bill ID — 9 digits
+    // 2. Customer Name
+    // 3. Order ID — 8 digits
+    // 4. Total bill without tax
+    // 5. Total tax
+    // 6. Total applicable product discount
+    // 7. Total payable bill
+    // 8. Amount received
+    // 9. Balance returned
+    // 10. Bill payment status
+    // 11. Seasonal discount
+    // 12. Special discount
+    // 13. Bill date
+    // 14. Bill time
+    // Ends with '#'
     QString name = customerName.trimmed();
     if (name.isEmpty())
         name = "Customer";
     name.replace(' ', '_');
 
-    QStringList itemFields;
-    for (const BillItem &bi : items)
-        itemFields << bi.toField();
+    QString d = billDate.trimmed();
+    QString t = billTime.trimmed();
+    if (d.isEmpty() || t.isEmpty()) {
+        const QDateTime now = QDateTime::currentDateTime();
+        if (d.isEmpty()) d = now.toString("yyyy-MM-dd");
+        if (t.isEmpty()) t = now.toString("hh:mm:ss");
+    }
 
-    return QString("%1 %2 %3 %4 %5 %6 %7 %8 %9 %10 #")
+    return QString("%1 %2 %3 %4 %5 %6 %7 %8 %9 %10 %11 %12 %13 %14 #")
         .arg(billId)
         .arg(name)
         .arg(orderId)
-        .arg(items.size())
-        .arg(itemFields.join("|"))
-        .arg(totalWithoutTax, 0, 'f', 2)
-        .arg(totalTax,        0, 'f', 2)
-        .arg(totalDiscount,   0, 'f', 2)
-        .arg(totalPayable,    0, 'f', 2)
-        .arg(paymentStatus.trimmed().toLower());
+        .arg(totalWithoutTax,  0, 'f', 2)
+        .arg(totalTax,         0, 'f', 2)
+        .arg(totalDiscount,    0, 'f', 2)
+        .arg(totalPayable,     0, 'f', 2)
+        .arg(amountReceived,   0, 'f', 2)
+        .arg(balanceReturned,  0, 'f', 2)
+        .arg(paymentStatus.trimmed().toLower())
+        .arg(seasonalDiscount, 0, 'f', 2)
+        .arg(specialDiscount,  0, 'f', 2)
+        .arg(d)
+        .arg(t);
 }
 
 Bill Bill::fromLine(const QString &rawLine)
@@ -102,16 +132,12 @@ Bill Bill::fromLine(const QString &rawLine)
     Bill b;
     b.billId = outer[0];
 
-    // Find the 8-digit orderId token followed by numItems
+    // Find the 8-digit orderId token
     int orderIdIndex = -1;
-    for (int i = 1; i < outer.size() - 6; ++i) {
+    for (int i = 1; i < outer.size(); ++i) {
         if (outer[i].length() == 8) {
-            bool ok = false;
-            int n = outer[i + 1].toInt(&ok);
-            if (ok && n >= 0) {
-                orderIdIndex = i;
-                break;
-            }
+            orderIdIndex = i;
+            break;
         }
     }
 
@@ -125,39 +151,57 @@ Bill Bill::fromLine(const QString &rawLine)
     b.customerName = nameParts.join(" ").replace('_', ' ').trimmed();
     b.orderId      = outer[orderIdIndex];
 
-    int numItems = outer[orderIdIndex + 1].toInt();
+    const int remaining = outer.size() - (orderIdIndex + 1);
 
-    // Last 5 fields: totalWithoutTax totalTax totalDiscount totalPayable paymentStatus
-    const int trailerCount = 5;
-    const int trailerStart = static_cast<int>(outer.size()) - trailerCount;
-    if (trailerStart <= orderIdIndex + 1)
-        return Bill();
-
-    // The items block is between (orderIdIndex + 2) and trailerStart
-    QStringList itemBlock = outer.mid(orderIdIndex + 2, trailerStart - (orderIdIndex + 2));
-    const QString itemStr = itemBlock.join(" ");
-
-    const QStringList itemTokens = itemStr.split("|");
-    for (const QString &tok : itemTokens) {
-        BillItem bi = BillItem::fromField(tok);
-        if (bi.isValid())
-            b.items.append(bi);
+    // Check if new 14-field format (remaining 11 fields after orderId):
+    // totalWithoutTax totalTax totalDiscount totalPayable amountReceived balanceReturned paymentStatus seasonalDiscount specialDiscount billDate billTime
+    if (remaining >= 11) {
+        int idx = orderIdIndex + 1;
+        bool ok = false;
+        b.totalWithoutTax  = outer[idx++].toDouble(&ok);
+        b.totalTax         = outer[idx++].toDouble(&ok);
+        b.totalDiscount    = outer[idx++].toDouble(&ok);
+        b.totalPayable     = outer[idx++].toDouble(&ok);
+        b.amountReceived   = outer[idx++].toDouble(&ok);
+        b.balanceReturned  = outer[idx++].toDouble(&ok);
+        b.paymentStatus    = outer[idx++].toLower();
+        b.seasonalDiscount = outer[idx++].toDouble(&ok);
+        b.specialDiscount  = outer[idx++].toDouble(&ok);
+        b.billDate         = outer[idx++];
+        b.billTime         = outer[idx++];
+        return b;
     }
 
-    if (b.items.isEmpty())
-        return Bill();
+    // Fallback: Legacy format from Increment 2 (contains numItems and item tokens separated by |)
+    const int trailerCount = 5;
+    const int trailerStart = static_cast<int>(outer.size()) - trailerCount;
+    if (trailerStart > orderIdIndex + 1) {
+        QStringList itemBlock = outer.mid(orderIdIndex + 2, trailerStart - (orderIdIndex + 2));
+        const QString itemStr = itemBlock.join(" ");
 
-    bool ok1 = false, ok2 = false, ok3 = false, ok4 = false;
-    b.totalWithoutTax = outer[trailerStart    ].toDouble(&ok1);
-    b.totalTax        = outer[trailerStart + 1].toDouble(&ok2);
-    b.totalDiscount   = outer[trailerStart + 2].toDouble(&ok3);
-    b.totalPayable    = outer[trailerStart + 3].toDouble(&ok4);
-    b.paymentStatus   = outer[trailerStart + 4].toLower();
+        const QStringList itemTokens = itemStr.split("|");
+        for (const QString &tok : itemTokens) {
+            BillItem bi = BillItem::fromField(tok);
+            if (bi.isValid())
+                b.items.append(bi);
+        }
 
-    if (!ok1 || !ok2 || !ok3 || !ok4 || !b.isValid())
-        return Bill();
+        bool ok1 = false, ok2 = false, ok3 = false, ok4 = false;
+        b.totalWithoutTax = outer[trailerStart    ].toDouble(&ok1);
+        b.totalTax        = outer[trailerStart + 1].toDouble(&ok2);
+        b.totalDiscount   = outer[trailerStart + 2].toDouble(&ok3);
+        b.totalPayable    = outer[trailerStart + 3].toDouble(&ok4);
+        b.paymentStatus   = outer[trailerStart + 4].toLower();
+        b.amountReceived  = b.totalPayable;
+        b.balanceReturned = 0.0;
+        b.seasonalDiscount = 0.0;
+        b.specialDiscount  = 0.0;
+        b.billDate = QDateTime::currentDateTime().toString("yyyy-MM-dd");
+        b.billTime = QDateTime::currentDateTime().toString("hh:mm:ss");
+        return b;
+    }
 
-    return b;
+    return Bill();
 }
 
 QString Bill::generateId()

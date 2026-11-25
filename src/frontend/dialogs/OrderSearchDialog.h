@@ -46,7 +46,6 @@ private:
 
     QLineEdit    *m_searchEdit = nullptr;
     QTableWidget *m_table      = nullptr;
-    QLabel       *m_statusMsg  = nullptr;
 
     QList<Order>  m_filteredOrders;
     QString       m_editOrderId;

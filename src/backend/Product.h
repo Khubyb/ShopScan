@@ -21,7 +21,8 @@ class Product
 public:
     // ── Attributes ──────────────────────────────────────────
     int     productId       = 0;
-    QString barcode;            // the 6-digit barcode string
+    QString categoryId;         // 2-digit category ID (Increment 3)
+    QString barcode;            // the 6-digit barcode string (CCPPPP)
     QString acronym;            // max 8 characters
     QString name;
     QString unit;               // "count" or "weight"

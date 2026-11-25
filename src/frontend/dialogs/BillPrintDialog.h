@@ -24,7 +24,6 @@ public:
 
 private slots:
     void onSavePdf();
-    void onPrint();
 
 private:
     Bill              m_bill;

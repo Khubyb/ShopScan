@@ -1,16 +1,6 @@
 // ============================================================
 // ProductRepository.h
-// Loads and searches the Product.txt catalogue.
-//
-// Responsibilities (SRP):
-//   • Read Product.txt from disk on demand
-//   • Find a product by barcode (used after scanning)
-//   • Find a product by ID
-//   • Return the full catalogue list for the product browser
-//
-// Design (OCP):
-//   Adding a new search criterion only requires a new findByXxx()
-//   method – no existing code needs to change.
+// Loads, searches, and updates the Product.txt catalogue.
 // ============================================================
 
 #ifndef PRODUCTREPOSITORY_H
@@ -25,10 +15,6 @@
 class ProductRepository
 {
 public:
-    /**
-     * Constructs the repository with the given file path.
-     * Call load() before using any find* methods.
-     */
     explicit ProductRepository(const QString &filePath);
 
     /** (Re)loads all products from disk. Returns true on success. */
@@ -40,6 +26,21 @@ public:
     /** Reduces available stock for a product. Returns true if stock was sufficient. */
     bool reduceStock(int productId, int quantity);
 
+    /** Updates available stock directly to newQuantity. Returns true on success. */
+    bool updateStock(int productId, int newQuantity);
+
+    /** Adds stock quantity (restock). Returns true on success. */
+    bool addStock(int productId, int quantityToAdd);
+
+    /** Adds a new product. Returns true on success, false if duplicate ID or barcode. */
+    bool addProduct(const Product &product);
+
+    /** Updates an existing product. */
+    bool updateProduct(int productId, const Product &product);
+
+    /** Removes a product by ID. */
+    bool deleteProduct(int productId);
+
     /** Returns the path set at construction. */
     QString filePath() const { return m_filePath; }
 
@@ -49,6 +50,15 @@ public:
     /** Finds the first product with the given ID. */
     std::optional<Product> findById(int productId) const;
 
+    /** Finds products by category ID. */
+    QList<Product> findByCategory(const QString &categoryId) const;
+
+    /** Checks whether a barcode already exists. */
+    bool existsBarcode(const QString &barcode, int excludeProductId = 0) const;
+
+    /** Generates the next available product ID. */
+    int nextProductId() const;
+
     /** Returns the full list (read-only). */
     const QList<Product> &all() const { return m_products; }
 
@@ -56,7 +66,7 @@ public:
     int count() const { return m_products.size(); }
 
 private:
-    QString       m_filePath;
+    QString        m_filePath;
     QList<Product> m_products;
 };
 
