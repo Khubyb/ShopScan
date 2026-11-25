@@ -1,2 +1,4 @@
-51951318 2026-11-18 21:33:22 Huzaifa 030000000 paid 585.00 cash - #
-52371318 2026-11-18 22:42:38 Zeeshan - paid 585.00 cash - #
+94660223 2026-11-23 20:10:30 Khubaib - paid 633.00 cash Cash_Counter #
+94773523 2026-11-23 21:51:37 Customer - on-hold 316.50 cash Cash_Counter #
+94804123 2026-11-23 21:08:50 Huzaifa - on-hold 844.00 cash Cash_Counter #
+95013023 2026-11-23 21:11:59 taha - paid 105.50 cash Cash_Counter #

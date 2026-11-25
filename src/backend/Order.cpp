@@ -62,20 +62,31 @@ Order Order::fromLine(const QString &rawLine)
     o.orderDate        = parts[1];
     o.orderTime        = parts[2];
 
-    // Fields from the end (suffix)
     const int n = parts.size();
-    o.paymentMerchant  = parts[n - 1];
-    o.paymentMode      = parts[n - 2].toLower();
-    o.paymentAmount    = parts[n - 3].toDouble(&ok);
-    if (!ok || o.paymentAmount < 0.0) return Order();
-    o.status           = parts[n - 4].toLower();
-    o.customerContact  = (parts[n - 5] == "-" ? QString() : parts[n - 5]);
+    int statusIndex = -1;
+    for (int i = 3; i + 3 < n; ++i) {
+        const QString status = parts[i].toLower();
+        const QString mode = parts[i + 2].toLower();
+        bool amountOk = false;
+        parts[i + 1].toDouble(&amountOk);
+        const bool validStatus = status == "in-progress" || status == "on-hold"
+                                 || status == "paid" || status == "archived";
+        const bool validMode = mode == "cash" || mode == "card" || mode == "wallet";
+        if (validStatus && amountOk && validMode) {
+            statusIndex = i;
+            break;
+        }
+    }
+    if (statusIndex < 5)
+        return Order();
 
-    // Customer name is all tokens between orderTime and customerContact
-    QStringList nameTokens;
-    for (int i = 3; i <= n - 6; ++i)
-        nameTokens << parts[i];
-    o.customerName = nameTokens.join(" ").replace('_', ' ').trimmed();
+    o.status = parts[statusIndex].toLower();
+    o.paymentAmount = parts[statusIndex + 1].toDouble(&ok);
+    if (!ok || o.paymentAmount < 0.0) return Order();
+    o.paymentMode = parts[statusIndex + 2].toLower();
+    o.paymentMerchant = parts.mid(statusIndex + 3).join(" ").replace('_', ' ').trimmed();
+    o.customerContact = parts[statusIndex - 1] == "-" ? QString() : parts[statusIndex - 1];
+    o.customerName = parts.mid(3, statusIndex - 4).join(" ").replace('_', ' ').trimmed();
 
     if (!o.isValid())
         return Order();
@@ -90,6 +101,8 @@ QString Order::toLine() const
     if (name.isEmpty())
         name = "Customer";
     name.replace(' ', '_');
+    QString merchant = paymentMerchant.trimmed();
+    merchant.replace(' ', '_');
 
     return QString("%1 %2 %3 %4 %5 %6 %7 %8 %9 #")
         .arg(orderId)
@@ -100,7 +113,7 @@ QString Order::toLine() const
         .arg(status.trimmed().toLower())
         .arg(paymentAmount, 0, 'f', 2)
         .arg(paymentMode.trimmed().toLower())
-        .arg(paymentMerchant.trimmed());
+        .arg(merchant);
 }
 
 bool Order::isValidCustomerName(const QString &name)
