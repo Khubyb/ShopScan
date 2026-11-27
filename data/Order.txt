@@ -1,7 +1,1 @@
-94660223 2026-11-23 20:10:30 Khubaib - paid 633.00 cash Cash_Counter #
-94773523 2026-11-23 21:51:37 Customer - on-hold 316.50 cash Cash_Counter #
-94804123 2026-11-23 21:08:50 Huzaifa - on-hold 844.00 cash Cash_Counter #
-95013023 2026-11-23 21:11:59 taha - paid 105.50 cash Cash_Counter #
-21682525 2026-11-25 19:27:52 Zeeshan - paid 537.00 cash Cash_Counter #
-21693425 2026-11-25 19:29:23 hiii - paid 73.50 cash Cash_Counter #
-21697025 2026-11-25 19:32:15 Muhammad_h_i_ak - paid 319.00 cash Cash_Counter #
+28166626 2026-11-26 13:28:36 Moiz - paid 229.85 cash Cash_Counter #

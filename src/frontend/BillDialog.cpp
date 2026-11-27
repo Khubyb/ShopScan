@@ -130,8 +130,16 @@ void BillDialog::buildUi(const Bill &bill, const QList<Product> &products)
              QString("PKR %1").arg(bill.totalWithoutTax, 0, 'f', 2));
     addTotal("Total Tax:",
              QString("PKR %1").arg(bill.totalTax,        0, 'f', 2));
-    addTotal("Total Discount:",
+    addTotal("Product Discounts:",
              QString("PKR %1").arg(bill.totalDiscount,   0, 'f', 2));
+    if (bill.seasonalDiscount > 0.0) {
+        addTotal("Seasonal Discount:",
+                 QString("- PKR %1").arg(bill.seasonalDiscount, 0, 'f', 2));
+    }
+    if (bill.specialDiscount > 0.0) {
+        addTotal("Special Discount (max 8%):",
+                 QString("- PKR %1").arg(bill.specialDiscount, 0, 'f', 2));
+    }
     addTotal("TOTAL PAYABLE:",
              QString("PKR %1").arg(bill.totalPayable,    0, 'f', 2), true);
     addTotal("Payment Status:", bill.paymentStatus);
