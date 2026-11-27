@@ -20,6 +20,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
@@ -211,6 +212,19 @@ void OrderPage::loadOrderForEditing(const QString &orderId)
     if (m_amountTenderedEdit) {
         const double amountAlreadyReceived = optB.has_value() ? optB->amountReceived : o.paymentAmount;
         m_amountTenderedEdit->setText(QString::number(amountAlreadyReceived, 'f', 2));
+    }
+    if (m_specialDiscountSpin) {
+        if (optB.has_value() && optB->specialDiscount > 0.0) {
+            const double base = optB->totalWithoutTax - optB->totalDiscount;
+            if (base > 0.0) {
+                const double pct = (optB->specialDiscount / base) * 100.0;
+                m_specialDiscountSpin->setValue(std::clamp(pct, 0.0, 8.0));
+            } else {
+                m_specialDiscountSpin->setValue(0.0);
+            }
+        } else {
+            m_specialDiscountSpin->setValue(0.0);
+        }
     }
 
     // Load items
@@ -841,6 +855,21 @@ QWidget *OrderPage::buildPaymentStep()
     m_orderStatusCombo->setMinimumHeight(38);
     form->addRow("Order Status:", m_orderStatusCombo);
 
+    m_specialDiscountSpin = new QDoubleSpinBox;
+    m_specialDiscountSpin->setRange(0.0, 8.0);
+    m_specialDiscountSpin->setDecimals(2);
+    m_specialDiscountSpin->setSingleStep(0.5);
+    m_specialDiscountSpin->setSuffix(" %");
+    m_specialDiscountSpin->setMinimumHeight(38);
+    m_specialDiscountSpin->setToolTip("Special discount cannot exceed 8.00% per store policy");
+    double defaultSpecial = m_seasonMgr ? m_seasonMgr->getSpecialDiscountPercentage() : 0.0;
+    if (defaultSpecial > 8.0) defaultSpecial = 8.0;
+    if (defaultSpecial < 0.0) defaultSpecial = 0.0;
+    m_specialDiscountSpin->setValue(defaultSpecial);
+    connect(m_specialDiscountSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+            this, &OrderPage::onSpecialDiscountChanged);
+    form->addRow("Special Discount (max 8%):", m_specialDiscountSpin);
+
     m_amountTenderedEdit = new QLineEdit;
     m_amountTenderedEdit->setPlaceholderText("Amount given by customer");
     m_amountTenderedEdit->setMinimumHeight(38);
@@ -1243,7 +1272,9 @@ void OrderPage::refreshCartTable()
     }
 
     double seasonalPercent = m_seasonMgr ? m_seasonMgr->getActiveSeasonalDiscountPercentage() : 0.0;
-    double specialPercent  = m_seasonMgr ? m_seasonMgr->getSpecialDiscountPercentage() : 0.0;
+    double specialPercent  = m_specialDiscountSpin ? m_specialDiscountSpin->value()
+                                                   : (m_seasonMgr ? m_seasonMgr->getSpecialDiscountPercentage() : 0.0);
+    specialPercent = std::clamp(specialPercent, 0.0, 8.0);
 
     CalculationResult calc = BillCalculator::calculate(billItems, taxes, seasonalPercent, specialPercent);
 
@@ -1354,6 +1385,13 @@ void OrderPage::onPaymentModeChanged(int)
     }
 }
 
+void OrderPage::onSpecialDiscountChanged(double value)
+{
+    Q_UNUSED(value);
+    refreshTotals();
+    refreshCartTable();
+}
+
 void OrderPage::onAmountTenderedChanged(const QString &text)
 {
     bool ok = false;
@@ -1461,7 +1499,9 @@ Bill OrderPage::buildBill() const
     }
 
     double seasonalPercent = m_seasonMgr ? m_seasonMgr->getActiveSeasonalDiscountPercentage(now.date()) : 0.0;
-    double specialPercent  = m_seasonMgr ? m_seasonMgr->getSpecialDiscountPercentage() : 0.0;
+    double specialPercent  = m_specialDiscountSpin ? m_specialDiscountSpin->value()
+                                                   : (m_seasonMgr ? m_seasonMgr->getSpecialDiscountPercentage() : 0.0);
+    specialPercent = std::clamp(specialPercent, 0.0, 8.0);
 
     bool okGiven = false;
     double given = m_amountTenderedEdit ? m_amountTenderedEdit->text().toDouble(&okGiven) : 0.0;
@@ -1555,7 +1595,9 @@ bool OrderPage::saveCurrentOrderAndBill(bool showPrompt)
     // If editing an existing order, route to OrderEditor (Requirement 3)
     if (m_isEditingExistingOrder && m_orderEditor) {
         double seasonalPercent = m_seasonMgr ? m_seasonMgr->getActiveSeasonalDiscountPercentage() : 0.0;
-        double specialPercent  = m_seasonMgr ? m_seasonMgr->getSpecialDiscountPercentage() : 0.0;
+        double specialPercent  = m_specialDiscountSpin ? m_specialDiscountSpin->value()
+                                                       : (m_seasonMgr ? m_seasonMgr->getSpecialDiscountPercentage() : 0.0);
+        specialPercent = std::clamp(specialPercent, 0.0, 8.0);
         QString err;
 
         if (m_orderEditor->commitEdits(m_editingOriginalOrderId, details, order.customerName, order.customerContact,
@@ -1662,6 +1704,10 @@ void OrderPage::resetNewOrder()
     if (m_customerNameEdit) m_customerNameEdit->clear();
     if (m_customerContactEdit) m_customerContactEdit->clear();
     if (m_orderStatusCombo) m_orderStatusCombo->setCurrentIndex(0);
+    if (m_specialDiscountSpin) {
+        double defaultSpecial = m_seasonMgr ? m_seasonMgr->getSpecialDiscountPercentage() : 0.0;
+        m_specialDiscountSpin->setValue(std::clamp(defaultSpecial, 0.0, 8.0));
+    }
     if (m_amountTenderedEdit) m_amountTenderedEdit->clear();
     if (m_changeReturnLbl) m_changeReturnLbl->setText("Change to Return: PKR 0.00");
     if (m_billStatusBadge) {

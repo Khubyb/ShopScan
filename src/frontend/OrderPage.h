@@ -20,6 +20,7 @@
 
 class CameraWidget;
 class QComboBox;
+class QDoubleSpinBox;
 class QFrame;
 class QLabel;
 class QLineEdit;
@@ -74,6 +75,7 @@ private slots:
     void showDescriptionForSelected();
     void onProductSelectedInInspector(int comboIndex);
     void onPaymentModeChanged(int modeIndex);
+    void onSpecialDiscountChanged(double value);
     void onAmountTenderedChanged(const QString &text);
     void removeLastScannedItem();
     void removeSelectedFromCart();
@@ -183,8 +185,9 @@ private:
     QLabel       *m_previewOrderDateLbl = nullptr;
 
     // Step 4: Payment Processing Controls
-    QLabel       *m_payAmountDueLbl    = nullptr;
-    QComboBox    *m_paymentModeCombo   = nullptr;
+    QLabel          *m_payAmountDueLbl     = nullptr;
+    QDoubleSpinBox  *m_specialDiscountSpin = nullptr;
+    QComboBox       *m_paymentModeCombo    = nullptr;
     QComboBox    *m_merchantCombo      = nullptr;
     QLineEdit    *m_customMerchantEdit = nullptr;
     QLineEdit    *m_amountTenderedEdit = nullptr;
